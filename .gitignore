@@ -1,6 +1,15 @@
+# Private data: uploaded resumes, the prompt file, the database and audit log
 data/
-.env
-.venv/
-__pycache__/
 *.db
+*.sqlite
+*.sqlite3
+
+# Secrets and local environment
+.env
+.streamlit/secrets.toml
+.venv/
+
+# Python / tooling
+__pycache__/
+.pytest_cache/
 .DS_Store

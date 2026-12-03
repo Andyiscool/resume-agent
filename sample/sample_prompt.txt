@@ -1,0 +1,53 @@
+Sample resume-review prompt. Everything here is invented: Jordan Rivera,
+the employers and the projects do not exist.
+
+RULES
+1. Use only facts from the resume or from answers given in the app. Never invent employers, dates, tools or numbers.
+2. Never put a studied-only, will-learn or "no" skill on the resume.
+3. Ask every open question in one form so it can be answered in one go.
+4. Keep each bullet to one or two lines and start it with a past-tense verb.
+
+INPUTS
+Target length: 1 page
+
+Notes on my past teams and workplaces:
+- Brightwater Logistics: support team of 6, on-site; tickets came from warehouse staff.
+- Lakeside Community College: campus help desk with 4 student staff.
+
+Hands-on (where, and what I did):
+- Python (Brightwater Logistics, class project): wrote scripts that clean CSV exports; scheduled a nightly report
+- SQL queries (Brightwater Logistics): wrote joins across shipment tables
+- Ticketing system (Brightwater Logistics, Lakeside Community College): triaged and closed help-desk tickets
+- Git (class project)
+- Linux (home lab): set up a file server; managed user accounts
+- Backups (home lab); disk encryption (home lab)
+- Skills with no details yet: spreadsheet macros, label printers
+
+Studied only (not hands-on):
+- Docker, Kubernetes, AWS Lambda
+- Network packet analysis (such as Wireshark or tcpdump), Go
+
+Will learn:
+- Terraform, Rust
+
+No (skip these):
+- Salesforce administration
+
+Other answers I have already given:
+- Driver's license: yes
+- Travel: up to 10% is fine
+- Not given yet: number of tickets closed per week; size of the class project team
+
+Last updated: 01/2026 (sample)
+
+STEP 1. BREAK DOWN THE JOB POST
+List the main requirements, the nice-to-haves and anything the post implies.
+
+STEP 2. MATCH AND FIND GAPS
+Match each requirement to a resume line and rate it strong, partial or none.
+
+STEP 3. ASK EVERYTHING AT ONCE
+Put every question about a gap in one form.
+
+STEP 4. SUGGEST EDITS
+Suggest line-by-line edits. Each names the requirement it supports and the fact it rests on.

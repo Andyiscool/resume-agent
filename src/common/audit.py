@@ -1,0 +1,43 @@
+"""Append-only audit log.
+
+One JSON object per line. The module only ever opens the file in append
+mode and offers no way to edit or delete entries. Every import, every agent
+(LLM) call and every saved answer is recorded here.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+# Event kinds used across the app.
+IMPORT_PROMPT = "import_prompt"
+IMPORT_RESUME = "import_resume"
+SET_ACTIVE_RESUME = "set_active_resume"
+AGENT_CALL = "agent_call"
+ANSWER_SAVED = "answer_saved"
+
+
+class AuditLog:
+    def __init__(self, path: Path | str):
+        self.path = Path(path)
+
+    def log(self, kind: str, **details: Any) -> dict:
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "kind": kind,
+            **details,
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+        return entry
+
+    def read(self, limit: int | None = None) -> list[dict]:
+        """Return entries oldest first (or the last ``limit`` entries)."""
+        if not self.path.exists():
+            return []
+        lines = self.path.read_text(encoding="utf-8").splitlines()
+        entries = [json.loads(line) for line in lines if line.strip()]
+        return entries[-limit:] if limit else entries

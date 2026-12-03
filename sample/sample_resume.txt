@@ -1,0 +1,25 @@
+JORDAN RIVERA
+Springfield, OR | jordan.rivera@example.com | (555) 010-0142
+
+SUMMARY
+IT support specialist with two years of help-desk and scripting work in logistics and education.
+
+EXPERIENCE
+IT Support Specialist, Brightwater Logistics (invented company)    06/2024 - Present
+- Triage and close help-desk tickets from warehouse staff.
+- Write Python scripts that clean CSV exports from the shipment system.
+- Write SQL queries that join shipment tables for weekly reports.
+
+Help Desk Assistant, Lakeside Community College (invented)    09/2022 - 05/2024
+- Answered walk-in and phone requests from students and staff.
+- Logged and routed tickets in the campus ticketing system.
+
+PROJECTS
+Inventory Tracker (class project)
+- Built a small Python app to track lab equipment; kept the code in Git.
+
+EDUCATION
+A.S. Information Technology, Lakeside Community College (invented), 2024
+
+SKILLS
+Python, SQL, Git, Linux, help-desk ticketing
