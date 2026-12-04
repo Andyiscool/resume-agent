@@ -26,6 +26,8 @@ ANALYSIS_ERROR = "analysis_error"
 QUESTIONS_ASKED = "questions_asked"
 ANSWERS_SUBMITTED = "answers_submitted"
 EXPORT_PROMPT = "export_prompt"
+ROLES_FOUND = "resume_roles_found"
+ROLES_EDITED = "resume_roles_edited"
 
 
 class AuditLog:

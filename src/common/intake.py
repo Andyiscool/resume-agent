@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from src.common import audit, jobs
+from src.common import resume_roles as rr
 from src.common.audit import AuditLog
 from src.common.paths import SAMPLE_DIR, Workspace
 from src.common.profile import ProfileStore
@@ -44,7 +45,40 @@ def import_resume(ws: Workspace, filename: str, data: bytes) -> dict:
         audit.IMPORT_RESUME, resume_id=record["id"], source=filename,
         saved_as=record["stored_name"], chars=len(record["text"]),
     )
+    resume_roles(ws, record)  # extract the employer and project names once, in code
     return record
+
+
+def resume_roles(ws: Workspace, resume: dict, *, use_model: bool = False, provider: str | None = None) -> dict:
+    """The stored employer/project names for ``resume``; extracted once.
+
+    Code extraction first; the model is asked only when code finds nothing and
+    ``use_model`` is set, and only names that appear in the resume are kept.
+    """
+    store = rr.RoleStore(ws.db_path)
+    found = store.get(resume["id"])
+    if found and (found["names"] or found["source"] != rr.SOURCE_NONE or not use_model):
+        return found
+    log = AuditLog(ws.audit_path)
+    if found is None:
+        names = rr.extract_roles(resume["text"])
+        found = store.set(resume["id"], names, rr.SOURCE_CODE if names else rr.SOURCE_NONE)
+        log.log(audit.ROLES_FOUND, resume_id=resume["id"], source=found["source"], names=names)
+    if not found["names"] and use_model:
+        names = rr.model_fallback(resume["text"], audit=log, provider=provider)
+        found = store.set(resume["id"], names, rr.SOURCE_MODEL if names else rr.SOURCE_NONE)
+        log.log(audit.ROLES_FOUND, resume_id=resume["id"], source=rr.SOURCE_MODEL, names=names)
+    return found
+
+
+def save_resume_roles(ws: Workspace, resume_id: int, names: list[str]) -> tuple[dict, list[str]]:
+    """Save names edited on the Intake tab (renamed, removed or added)."""
+    clean, notes = rr.normalize_edits(names)
+    store = rr.RoleStore(ws.db_path)
+    before = (store.get(resume_id) or {}).get("names", [])
+    saved = store.set(resume_id, clean, rr.SOURCE_EDITED)
+    AuditLog(ws.audit_path).log(audit.ROLES_EDITED, resume_id=resume_id, before=before, after=clean, notes=notes)
+    return saved, notes
 
 
 def set_active_resume(ws: Workspace, resume_id: int) -> None:
@@ -191,8 +225,9 @@ def prepare_questions(ws: Workspace, job_id: int, *, provider: str | None = None
 
     job, resume, analysis = _context(ws, job_id)
     log = AuditLog(ws.audit_path)
+    roles = resume_roles(ws, resume, use_model=True, provider=provider)["names"]
     questions, report = qs.generate_questions(job, analysis, resume["text"], ProfileStore(ws.db_path),
-                                              audit=log, provider=provider)
+                                              roles=roles, audit=log, provider=provider)
     store = qs.QuestionStore(ws.db_path)
     set_id = store.add(job_id, analysis["id"], questions, report)
     log.log(audit.QUESTIONS_ASKED, set_id=set_id, job_id=job_id, analysis_id=analysis["id"], total=len(questions),

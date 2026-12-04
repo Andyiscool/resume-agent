@@ -24,7 +24,7 @@ The tool is built around one rule: **nothing goes on your resume unless you have
 | Tab | What it does |
 | --- | --- |
 | **Intake: Job** | Give the official job post URL (and optionally the company website), or paste the job text. The URL is fetched once, server-side, and its readable text is extracted. If the fetch fails, hits a login wall or returns too little text, the app says so and asks you to paste the text. The title, company and location that were read are shown with a **This is the right job** button. Each job is saved with its source (URL or pasted) and date. |
-| **Intake: Resume** | Upload a resume (PDF, DOCX or TXT). Each upload is saved as a timestamped version, its text is extracted and shown so you can check it, and you choose which version is active. |
+| **Intake: Resume** | Upload a resume (PDF, DOCX or TXT). Each upload is saved as a timestamped version, its text is extracted and shown so you can check it, and you choose which version is active. Under the active resume, **Roles and projects found** lists the employer names (not titles, dates or locations) and project names (the part before any dash, pipe or tech list). They are extracted once in code from the resume's structure, with the model only as a fallback when code finds nothing. You can rename, remove or add names. |
 | **Cassidy** | Analyses a confirmed job against the active resume and your profile (see below). Pick the job and the provider, then **Run analysis** / **Re-run analysis**. A progress message shows while the model works; claude-cli can take a minute or two. |
 | **Cassidy: Check with me** | One form with every question Cassidy has about this job (see below). Your answers are saved to your profile, the match is re-checked, and you get interview and cover-letter sentences for skills you studied or will learn. |
 | **Profile** | Import your resume prompt file (plain text), or **Export prompt file** to download your current lists in the same format as a backup. Shows everything loaded from it, grouped by list: hands-on, studied only, will learn, no, notes on past teams, other answers, not given yet, and the rules and steps the agents will follow. Importing again replaces the previous import. |
@@ -68,7 +68,7 @@ After the analysis, click **Prepare my questions**. `src/cassidy/questions.py` a
 - **Wording:** "What is your experience with X?" with a short example of what counts.
 - **Three parts per skill question, shown together:**
   - **Level:** exactly "A. Hands-on (I used it in a job or project)", "B. Studied only (course or certification prep, or learning it now)", "C. Will learn", "D. No".
-  - **Where** (only for Hands-on, pick several): the roles and projects found in your resume, most likely first, plus "Personal or self-study project" and "Somewhere else".
+  - **Where** (only for Hands-on, pick several): exactly the names under **Roles and projects found** on the Intake tab, most likely first, plus "Personal or self-study project" and "Somewhere else". Never bullets, dates, titles or descriptions; each choice is at most 40 characters.
   - **What** (only for Hands-on, pick several): two to four modest choices, from basic to more involved, plus "Something else". A choice that claims a number, a result or a scale is dropped in code.
   - A one-line box appears for "Somewhere else" or "Something else".
 
@@ -171,6 +171,7 @@ Everything you upload lives under `data/` (resume versions, prompt-file copies, 
 src/common/   llm.py (provider switch), profile.py (SQLite store), prompt_parser.py,
               resume_text.py (PDF/DOCX/TXT extraction), resumes.py (versions),
               jobs.py (job fetch, text extraction, job + analysis store),
+              resume_roles.py (employer and project names per resume version),
               prompt_export.py (profile -> prompt file), intake.py (app actions),
               audit.py (append-only log), paths.py
 src/cassidy/  analyze.py: job analysis, JSON schema, retry and code checks

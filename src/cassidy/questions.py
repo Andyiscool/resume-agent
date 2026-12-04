@@ -7,9 +7,11 @@ Generation (one model call, then rules enforced in code)
 - Code then: splits any question that joins two skills; drops skills already
   in a profile list or under other answers, and skills the resume already
   shows; builds the wording ("What is your experience with X?"); checks the
-  "What" choices claim no number, result or scale; builds the "Where" options
-  from roles and projects found in the resume; orders the questions by
+  "What" choices claim no number, result or scale; orders the questions by
   importance with open questions last.
+- "Where" choices are exactly the employer and project names stored for the
+  active resume (src/common/resume_roles.py, editable on the Intake tab), most
+  likely first, then "Personal or self-study project" and "Somewhere else".
 
 Saving (all in code)
 - Hands-on -> hands-on list with where/what exactly as picked (blank =
@@ -34,6 +36,7 @@ from pathlib import Path
 import jsonschema
 
 from src.cassidy import analyze as az
+from src.common import resume_roles as rr
 from src.common.audit import AuditLog
 from src.common.profile import ProfileStore, connect, same_skill
 from src.common.prompt_export import export_prompt
@@ -70,9 +73,9 @@ QUESTION_SCHEMA: dict = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "additionalProperties": False,
-    "required": ["resume_roles", "questions"],
+    "required": ["questions"],
     "properties": {
-        "resume_roles": {"type": "array", "items": _str},
+        "resume_roles": {"type": "array", "items": _str},  # ignored; older prompts asked for it
         "questions": {
             "type": "array",
             "items": {
@@ -144,7 +147,6 @@ Follow the user's RULES above. Using only the ANALYSIS, RESUME and PROFILE below
   (such as relocating for it).
 - kind "open": only where choices cannot answer; "question" is one line.
 - "requirement": the requirement the question is for. "importance": 5 = matters most for the role.
-- "resume_roles": job titles and project names exactly as written in the RESUME.
 
 Reply with one JSON object only, no prose and no code fences, matching this JSON schema:
 """
@@ -161,33 +163,13 @@ Reply with one JSON object only, no prose and no code fences, matching this JSON
 """
 
 
-# ------------------------------------------------------------------ resume roles
-_HEADING_ROLE = re.compile(r"^(professional |work |relevant )?(experience|employment|work history|projects?|"
-                           r"volunteer\w*|leadership|internships?)\b", re.I)
-_DATE_TAIL = re.compile(
-    r"\s*[,|–-]?\s*(\(?\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{4}|"
-    r"\b\d{1,2}/\d{2,4}|\b(19|20)\d{2}\b|\bpresent\b|\bcurrent\b).*$", re.I)
-
-
-def resume_roles(text: str) -> list[str]:
-    """Role and project lines under experience/project headings, dates removed."""
-    roles, in_section = [], False
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        letters = re.sub(r"[^A-Za-z]", "", line)
-        is_heading = (letters.isupper() and len(line) < 40) or (len(line) < 40 and line.endswith(":"))
-        if is_heading or _HEADING_ROLE.match(line) and len(line) < 40:
-            in_section = bool(_HEADING_ROLE.match(line.rstrip(":")))
-            continue
-        if not in_section or re.match(r"^[-*•▪◦]\s*", line) or len(line) > 110:
-            continue
-        name = re.split(r"\s{2,}|\t", line)[0]
-        name = _DATE_TAIL.sub("", name).strip(" ,|–-")
-        if name and name not in roles and len(name.split()) >= 2:
-            roles.append(name)
-    return roles
+# ------------------------------------------------------------------ where choices
+def where_choices(roles: list[str], hint: list[str] = ()) -> list[str]:
+    """Exactly the stored names (hinted ones first), then the two fixed choices.
+    Anything that isn't a valid short name is left out."""
+    valid = [r for r in roles if rr.is_valid_name(r)]
+    first = [h for h in hint if h in valid]
+    return [*first, *(r for r in valid if r not in first), WHERE_PERSONAL, WHERE_ELSE]
 
 
 # ------------------------------------------------------------------ building questions
@@ -250,13 +232,10 @@ def modest_choices(choices: list[str]) -> tuple[list[str], list[str]]:
     return kept, dropped
 
 
-def build_questions(proposed: dict, *, store: ProfileStore, resume_text: str) -> tuple[list[dict], dict]:
-    """Turn the model's proposal into the final, ordered question list."""
-    roles = resume_roles(resume_text)
-    for r in proposed.get("resume_roles", []):
-        r = _one_line(r, 110)
-        if r and r not in roles and az.quote_in_text(r, resume_text):
-            roles.append(r)
+def build_questions(proposed: dict, *, store: ProfileStore, resume_text: str,
+                    roles: list[str]) -> tuple[list[dict], dict]:
+    """Turn the model's proposal into the final, ordered question list.
+    ``roles``: the employer and project names stored for the active resume."""
     report = {"skipped": [], "split": [], "dropped_choices": [], "roles": roles}
     seen: list[str] = []
     out: list[dict] = []
@@ -288,8 +267,8 @@ def build_questions(proposed: dict, *, store: ProfileStore, resume_text: str) ->
                     example = ""
                 text = f"What is your experience with {skill}?"
                 out.append({**base, "kind": "skill", "subject": skill, "example": example, "text": text,
-                            "where_options": [*order, *(r for r in roles if r not in order),
-                                              WHERE_PERSONAL, WHERE_ELSE],
+                            "where_order": order,
+                            "where_options": where_choices(roles, order),
                             "what_options": [*what, WHAT_ELSE]})
         else:
             topic = _one_line(q["subject"], 80)
@@ -407,11 +386,11 @@ def analysis_block(result: dict) -> str:
 
 
 def generate_questions(job: dict, analysis: dict, resume_text: str, store: ProfileStore, *,
-                       audit: AuditLog, provider: str | None = None) -> tuple[list[dict], dict]:
+                       roles: list[str], audit: AuditLog,
+                       provider: str | None = None) -> tuple[list[dict], dict]:
     rules = store.sections().get("RULES", "").strip()
     if not rules:
         raise az.AnalysisError("No RULES section is stored. Import your prompt file on the Profile tab first.")
-    roles = resume_roles(resume_text)
     system = f"RULES\n{rules}\n\n{QUESTION_ROLE}{json.dumps(QUESTION_SCHEMA, separators=(',', ':'))}"
     user = "\n\n".join([
         f"JOB: {job.get('title') or 'not stated'} at {job.get('company') or 'not stated'}",
@@ -422,7 +401,7 @@ def generate_questions(job: dict, analysis: dict, resume_text: str, store: Profi
     ])
     proposed, _, _ = az.ask_json(system, user, _validator(QUESTION_SCHEMA), audit=audit, provider=provider,
                                  purpose="questions", log={"job_id": job["id"]})
-    return build_questions(proposed, store=store, resume_text=resume_text)
+    return build_questions(proposed, store=store, resume_text=resume_text, roles=roles)
 
 
 # ------------------------------------------------------------------ answers

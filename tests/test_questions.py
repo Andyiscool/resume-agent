@@ -22,7 +22,6 @@ def proposal() -> dict:
                 "where_order": where or []}
 
     return {
-        "resume_roles": ["Inventory Tracker (class project)", "Made-up Role at Nowhere Inc"],
         "questions": [
             {"kind": "open", "subject": "Preferred start date", "question": "When could you start?",
              "requirement": "Start date", "importance": 5},
@@ -35,7 +34,8 @@ def proposal() -> dict:
             skill("Bash", 4, example="writing a shell script to rename files",
                   what=["Ran commands in a terminal", "Wrote a short shell script",
                         "Automated backups for 500 servers", "Cut deploy time by 40%"],
-                  where=["Inventory Tracker (class project)"], requirement="Shell scripting with Bash"),
+                  where=["Inventory Tracker", "Made-up Role at Nowhere Inc"],
+                  requirement="Shell scripting with Bash"),
             skill("Barcode scanners", 3, requirement="Supporting barcode scanners"),
             {"kind": "choice", "subject": "On-call rotation", "question": "Can you take a turn on call?",
              "choices": ["Yes", "Yes, with notice", "No"], "requirement": "On-call", "importance": 4},
@@ -55,8 +55,12 @@ def store(tmp_path):
     return s
 
 
-def build(store, prop=None):
-    return qs.build_questions(prop or proposal(), store=store, resume_text=sample_resume_text())
+SAMPLE_ROLES = ["Brightwater Logistics", "Lakeside Community College", "Inventory Tracker"]
+
+
+def build(store, prop=None, roles=None):
+    return qs.build_questions(prop or proposal(), store=store, resume_text=sample_resume_text(),
+                              roles=SAMPLE_ROLES if roles is None else roles)
 
 
 def by_subject(questions):
@@ -104,11 +108,9 @@ def test_skill_question_parts(store):
     assert qs.LEVEL_OPTIONS == ("A. Hands-on (I used it in a job or project)",
                                 "B. Studied only (course or certification prep, or learning it now)",
                                 "C. Will learn", "D. No")
-    # Where: resume roles by name, the model's most likely first, then the two fixed options.
-    assert bash["where_options"][0] == "Inventory Tracker (class project)"
-    assert bash["where_options"][-2:] == [qs.WHERE_PERSONAL, qs.WHERE_ELSE]
-    assert "IT Support Specialist, Brightwater Logistics (invented company)" in bash["where_options"]
-    assert "Made-up Role at Nowhere Inc" not in bash["where_options"]       # not in the resume
+    # Where: exactly the stored names, the model's most likely first, then the two fixed options.
+    assert bash["where_options"] == ["Inventory Tracker", "Brightwater Logistics", "Lakeside Community College",
+                                     qs.WHERE_PERSONAL, qs.WHERE_ELSE]   # "Made-up Role..." is not a stored name
     # What: modest choices only, plus "Something else".
     assert bash["what_options"] == ["Ran commands in a terminal", "Wrote a short shell script", qs.WHAT_ELSE]
     assert set(report["dropped_choices"]) == {"Automated backups for 500 servers", "Cut deploy time by 40%"}
@@ -169,12 +171,12 @@ def test_upgraded_answer_leaves_skill_in_exactly_one_list(store):
     bash = by_subject(questions)["Bash"]
     qs.apply_answers(questions, {bash["id"]: {"level": qs.LEVEL_B}}, store, JOB)
     assert "Bash" in store.studied_only()
-    qs.apply_answers([bash], {bash["id"]: {"level": qs.LEVEL_A, "where": ["Inventory Tracker (class project)"],
+    qs.apply_answers([bash], {bash["id"]: {"level": qs.LEVEL_A, "where": ["Inventory Tracker"],
                                            "what": ["Wrote a short shell script"]}}, store, JOB)
     assert [t for t, _, _ in store.find_skill("Bash")] == ["hands_on"]
     # An existing hands-on skill is extended, not duplicated; a studied-only one moves.
     store.set_skill("Linux", "hands_on", ["Personal or self-study project"], ["Set up a web server"])
-    store.set_skill("Docker", "hands_on", ["Inventory Tracker (class project)"], ["Ran a container"])
+    store.set_skill("Docker", "hands_on", ["Inventory Tracker"], ["Ran a container"])
     linux = [h for h in store.hands_on() if h["skill"] == "Linux"]
     assert len(linux) == 1 and linux[0]["where_used"] == "home lab, Personal or self-study project"
     assert linux[0]["what_did"] == "set up a file server; managed user accounts; Set up a web server"
@@ -208,7 +210,7 @@ def test_export_then_import_gives_the_same_store(store, tmp_path):
     questions, _ = build(store)
     q = by_subject(questions)
     qs.apply_answers(questions, {
-        q["Bash"]["id"]: {"level": qs.LEVEL_A, "where": ["IT Support Specialist, Brightwater Logistics (invented company)"],
+        q["Bash"]["id"]: {"level": qs.LEVEL_A, "where": ["Brightwater Logistics"],
                           "what": ["Wrote a short shell script"]},
         q["Jira"]["id"]: {"level": qs.LEVEL_A},
         q["Confluence"]["id"]: {"level": qs.LEVEL_B},
@@ -289,10 +291,11 @@ def test_full_flow_saves_rechecks_and_verifies_sentences(monkeypatch):
                                       json.dumps(SENTENCES)])
     intake.run_analysis(ws, job["id"])
     qset = intake.prepare_questions(ws, job["id"])
-    assert "RULES\n" in calls[1]["system"] and "WHERE OPTIONS" in calls[1]["user"]
+    assert "RULES\n" in calls[1]["system"]
+    assert "WHERE OPTIONS\n- Brightwater Logistics\n- Lakeside Community College\n- Inventory Tracker" in calls[1]["user"]
     q = by_subject(qset["questions"])
     answers = {
-        q["Bash"]["id"]: {"level": qs.LEVEL_A, "where": ["Inventory Tracker (class project)"],
+        q["Bash"]["id"]: {"level": qs.LEVEL_A, "where": ["Inventory Tracker"],
                           "what": ["Wrote a short shell script"]},
         q["Confluence"]["id"]: {"level": qs.LEVEL_B},
         q["Barcode scanners"]["id"]: {"level": qs.LEVEL_C},

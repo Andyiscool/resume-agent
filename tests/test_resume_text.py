@@ -97,4 +97,4 @@ def test_intake_import_resume_audits():
     rec = intake.import_resume(ws, "sample_resume.txt", SAMPLE_RESUME.read_bytes())
     intake.set_active_resume(ws, rec["id"])
     kinds = [e["kind"] for e in AuditLog(ws.audit_path).read()]
-    assert kinds == ["import_resume", "set_active_resume"]
+    assert kinds == ["import_resume", "resume_roles_found", "set_active_resume"]

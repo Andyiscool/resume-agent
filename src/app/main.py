@@ -16,6 +16,7 @@ import streamlit as st  # noqa: E402
 from src.cassidy import questions as qs  # noqa: E402
 from src.cassidy.analyze import AnalysisError  # noqa: E402
 from src.common import intake, llm  # noqa: E402
+from src.common import resume_roles as rr  # noqa: E402
 from src.common.jobs import JobStore  # noqa: E402
 from src.common.audit import AuditLog  # noqa: E402
 from src.common.paths import Workspace, my_workspace, sample_workspace  # noqa: E402
@@ -149,6 +150,32 @@ def job_section(ws: Workspace) -> None:
         )
 
 
+ROLE_SOURCE = {"code": "found in your resume", "model": "found by Cassidy (each name checked against your resume)",
+               "edited": "edited by you", "none": "none found"}
+
+
+def roles_editor(ws: Workspace, resume: dict) -> None:
+    found = intake.resume_roles(ws, resume)
+    st.markdown("**Roles and projects found**")
+    st.caption(f"Employer and project names ({ROLE_SOURCE.get(found['source'], found['source'])}). These are "
+               "the only 'Where' choices in Cassidy's questions. Rename, remove or add rows, then save. "
+               f"Names are capped at {rr.MAX_NAME} characters.")
+    edited = st.data_editor(
+        [{"name": n} for n in found["names"]], num_rows="dynamic", hide_index=True, width="stretch",
+        column_config={"name": st.column_config.TextColumn("Name", max_chars=rr.MAX_NAME)},
+        key=f"roles_{ws.name}_{resume['id']}_{found['updated_at']}",
+    )
+    names = [(r.get("name") or "").strip() for r in edited]
+    if [n for n in names if n] != found["names"]:
+        if st.button("Save roles and projects", key=f"roles_save_{resume['id']}"):
+            _, notes = intake.save_resume_roles(ws, resume["id"], names)
+            flash("Roles and projects saved." + (" " + "; ".join(notes) if notes else ""))
+            st.rerun()
+    if not found["names"]:
+        st.info("No employer or project names were found in this resume. Add them above, or Cassidy will try "
+                "to find them when she prepares your questions.")
+
+
 def resume_section(ws: Workspace) -> None:
     st.subheader("Import resume")
     st.caption("Upload the resume you wrote (PDF, DOCX or TXT). Each upload is kept as a separate version.")
@@ -175,6 +202,7 @@ def resume_section(ws: Workspace) -> None:
     active = store.active()
     if active:
         st.success(f"Active resume: #{active['id']} · {active['original_name']} · {active['uploaded_at']}")
+        roles_editor(ws, active)
     else:
         st.warning("No active resume yet. Pick a version below and mark it active.")
 
@@ -270,7 +298,7 @@ def cassidy_tab(ws: Workspace) -> None:
         return
     render_analysis(analysis, store.get(job_id))
     st.divider()
-    check_with_me(ws, job_id, analysis, provider)
+    check_with_me(ws, job_id, analysis, provider, resume)
 
 
 # ------------------------------------------------------------------ check with me
@@ -292,7 +320,7 @@ def _status_call(message: str, provider: str, fn):
     return result
 
 
-def check_with_me(ws: Workspace, job_id: int, analysis: dict, provider: str) -> None:
+def check_with_me(ws: Workspace, job_id: int, analysis: dict, provider: str, resume: dict) -> None:
     st.markdown("## Check with me")
     qstore = qs.QuestionStore(ws.db_path)
     qset = qstore.latest(job_id)
@@ -311,7 +339,7 @@ def check_with_me(ws: Workspace, job_id: int, analysis: dict, provider: str) -> 
     if qset["submitted_at"]:
         render_outcome(qset)
     else:
-        question_form(ws, qset, provider)
+        question_form(ws, qset, provider, intake.resume_roles(ws, resume)["names"])
 
 
 def _answer_state(set_id: int, q: dict) -> dict:
@@ -333,7 +361,7 @@ def _is_answered(q: dict, a: dict) -> bool:
     return bool((a.get("text") or "").strip())
 
 
-def question_form(ws: Workspace, qset: dict, provider: str) -> None:
+def question_form(ws: Workspace, qset: dict, provider: str, roles: list[str]) -> None:
     questions = qset["questions"]
     if not questions:
         st.success("Cassidy has no questions: your resume and saved answers already cover this job.")
@@ -360,7 +388,11 @@ def question_form(ws: Workspace, qset: dict, provider: str) -> None:
                     st.caption(f"For: {q['requirement']}")
                 level = st.pills("Level", qs.LEVEL_OPTIONS, key=f"{k}_level")
                 if level == qs.LEVEL_A:
-                    where = st.pills("Where (pick all that apply)", q["where_options"], selection_mode="multi",
+                    # Exactly the stored names (edited on the Intake tab), most likely first.
+                    options = qs.where_choices(roles, q.get("where_order") or q.get("where_options", []))
+                    if st.session_state.get(f"{k}_where"):
+                        st.session_state[f"{k}_where"] = [w for w in st.session_state[f"{k}_where"] if w in options]
+                    where = st.pills("Where (pick all that apply)", options, selection_mode="multi",
                                      key=f"{k}_where")
                     if qs.WHERE_ELSE in (where or []):
                         st.text_input("Somewhere else", key=f"{k}_where_other", placeholder="Where?")
