@@ -11,3 +11,8 @@ def sample_prompt_text() -> str:
 
 def sample_resume_text() -> str:
     return SAMPLE_RESUME.read_text(encoding="utf-8")
+SAMPLE_JOB = SAMPLE_DIR / "sample_job.txt"
+
+
+def sample_job_text() -> str:
+    return SAMPLE_JOB.read_text(encoding="utf-8")

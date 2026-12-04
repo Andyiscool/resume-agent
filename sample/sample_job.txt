@@ -1,0 +1,39 @@
+IT Operations Analyst
+Company: Northfield Parcel Co. (invented company for testing)
+Location: Riverton, OR (hybrid, 3 days on-site)
+
+About Northfield Parcel Co.
+Northfield Parcel Co. is an invented regional delivery company used only as sample data. We move small
+parcels between 40 depots and care about doing the simple things reliably.
+
+About the role
+You will join a five-person IT operations team and report to the IT Operations Manager. You will keep
+depot staff working: answering tickets, fixing laptops and scanners, and automating the boring parts.
+You will work closely with depot managers and the finance team.
+
+What you will do
+- Triage, resolve and document help-desk tickets from depot and office staff.
+- Write Python scripts to automate account setup and nightly data checks.
+- Pull reports from our shipment database with SQL.
+- Keep Linux file servers and backups healthy.
+- Package internal tools as Docker containers and deploy them to our servers.
+- Take a turn in the on-call rotation, about one week in six.
+
+What you bring
+- 3+ years of experience in IT support or IT operations.
+- Hands-on Python scripting.
+- Working knowledge of SQL.
+- Experience with a ticketing system and writing clear ticket notes.
+- Linux administration: users, permissions, file shares.
+- Experience building and running Docker containers.
+- Clear written communication with non-technical staff.
+
+Nice to have
+- Terraform or another infrastructure-as-code tool.
+- Experience supporting barcode scanners or label printers.
+- A valid driver's license for occasional depot visits.
+
+How we work
+- We write things down: every fix gets a ticket note so the next person can follow it.
+- Small team, so everyone helps everyone; no task is beneath anyone.
+- Tools we use: Jira Service Management, Python, PostgreSQL, Docker, Google Workspace.

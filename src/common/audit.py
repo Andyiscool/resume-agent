@@ -17,6 +17,11 @@ IMPORT_RESUME = "import_resume"
 SET_ACTIVE_RESUME = "set_active_resume"
 AGENT_CALL = "agent_call"
 ANSWER_SAVED = "answer_saved"
+JOB_FETCH = "job_fetch"
+JOB_SAVED = "job_saved"
+JOB_CONFIRMED = "job_confirmed"
+ANALYSIS_CHECK = "analysis_check"
+ANALYSIS_SAVED = "analysis_saved"
 
 
 class AuditLog:
