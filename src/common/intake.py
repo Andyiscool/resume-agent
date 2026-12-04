@@ -164,3 +164,117 @@ def _run_analysis(ws: Workspace, job_id: int, *, provider: str | None = None) ->
     log.log(audit.ANALYSIS_SAVED, analysis_id=aid, job_id=job_id, resume_id=resume["id"],
             provider=run.provider, attempts=run.attempts)
     return store.latest_analysis(job_id, resume["id"])
+
+
+# ------------------------------------------------------------------ Check with me (Stage 3)
+RECHECK_PROVIDER = "recheck"
+
+
+def _context(ws: Workspace, job_id: int):
+    from src.cassidy.analyze import AnalysisError
+
+    job = jobs.JobStore(ws.db_path).get(job_id)
+    if job is None or not job["confirmed_at"]:
+        raise AnalysisError("Confirm the job on the Intake tab first.")
+    resume = ResumeStore(ws.db_path, ws.resumes_dir).active()
+    if resume is None:
+        raise AnalysisError("No active resume. Import one on the Intake tab first.")
+    analysis = jobs.JobStore(ws.db_path).latest_analysis(job_id, resume["id"])
+    if analysis is None:
+        raise AnalysisError("Run Cassidy's analysis for this job first.")
+    return job, resume, analysis
+
+
+def prepare_questions(ws: Workspace, job_id: int, *, provider: str | None = None) -> dict:
+    """Generate and save one set of questions for the job's latest analysis."""
+    from src.cassidy import questions as qs
+
+    job, resume, analysis = _context(ws, job_id)
+    log = AuditLog(ws.audit_path)
+    questions, report = qs.generate_questions(job, analysis, resume["text"], ProfileStore(ws.db_path),
+                                              audit=log, provider=provider)
+    store = qs.QuestionStore(ws.db_path)
+    set_id = store.add(job_id, analysis["id"], questions, report)
+    log.log(audit.QUESTIONS_ASKED, set_id=set_id, job_id=job_id, analysis_id=analysis["id"], total=len(questions),
+            questions=[{"id": q["id"], "kind": q["kind"], "subject": q["subject"], "text": q["text"]}
+                       for q in questions],
+            skipped=report["skipped"], split=report["split"], dropped_choices=report["dropped_choices"])
+    return store.get(set_id)
+
+
+def submit_answers(ws: Workspace, set_id: int, answers: dict, *, provider: str | None = None) -> dict:
+    """Save the answers, re-run the match checks and write the sentences."""
+    from src.cassidy import analyze as az
+    from src.cassidy import questions as qs
+
+    qstore = qs.QuestionStore(ws.db_path)
+    qset = qstore.get(set_id)
+    if qset is None:
+        raise az.AnalysisError("That question set no longer exists.")
+    if qset["submitted_at"]:
+        raise az.AnalysisError("These answers were already saved.")
+    job, resume, analysis = _context(ws, qset["job_id"])
+    log = AuditLog(ws.audit_path)
+    profile = ProfileStore(ws.db_path)
+
+    result = qs.apply_answers(qset["questions"], answers, profile, job)
+    for item in result["saved"]:
+        log.log(audit.ANSWER_SAVED, set_id=set_id, job_id=job["id"], **item)
+    log.log(audit.ANSWERS_SUBMITTED, set_id=set_id, job_id=job["id"], total=len(qset["questions"]),
+            saved=len(result["saved"]), skipped_skills=result["skipped_skills"], not_given=result["not_given"])
+
+    # Re-run the Stage 2 checks with the new answers.
+    strong = {i["skill"] for i in result["saved"]
+              if i.get("level") == "hands_on" and not i.get("skills_list_only")}
+    job_no = list(dict.fromkeys([*qstore.skipped_for_job(job["id"]), *result["skipped_skills"]]))
+    asked = {q["id"]: q for q in qset["questions"] if q["kind"] == "skill"}
+    req_skills = {asked[i["question"]]["requirement"]: i["skill"] for i in result["saved"]
+                  if i.get("question") in asked and "level" in i}
+    req_skills.update({q["requirement"]: q["subject"] for q in asked.values()
+                       if q["subject"] in result["skipped_skills"]})
+    checked, rep = az.apply_checks(az.model_output_of(analysis["result"]), resume_text=resume["text"],
+                                   job_text=job["text"], website_text=job.get("website_text", ""),
+                                   store=profile, job_no=job_no, strong_skills=strong,
+                                   requirement_skills=req_skills)
+    changes = az.rating_changes(analysis["result"], checked)
+    rows = [r["requirement"] for r in checked["requirements_table"]]
+    changes["other_answered"] = [
+        {"requirement": asked[i["question"]]["requirement"], "skill": i["skill"], "level": i["level"],
+         "skills_list_only": i.get("skills_list_only", False)}
+        for i in result["saved"]
+        if i.get("question") in asked and "level" in i
+        and not any(az.same_requirement(asked[i["question"]]["requirement"], r) for r in rows)
+    ]
+    report = {**rep.as_dict(), "job_only_no": job_no}
+    log.log(audit.ANALYSIS_CHECK, check="deterministic", purpose="after answers", job_id=job["id"], ok=True,
+            moved_to_strong=[c["requirement"] for c in changes["moved_to_strong"]], **report)
+    jstore = jobs.JobStore(ws.db_path)
+    aid = jstore.save_analysis(job_id=job["id"], resume_id=resume["id"], provider=RECHECK_PROVIDER,
+                               model=analysis["model"], result=checked, checks=report)
+    log.log(audit.ANALYSIS_SAVED, analysis_id=aid, job_id=job["id"], resume_id=resume["id"],
+            provider=RECHECK_PROVIDER, attempts=0)
+
+    studied = [i["skill"] for i in result["saved"] if i.get("level") == "studied_only"]
+    will = [i["skill"] for i in result["saved"] if i.get("level") == "will_learn"]
+    sentence_error = ""
+    try:
+        sentences = qs.generate_sentences(studied, will, resume["text"], profile, audit=log, provider=provider,
+                                          job_id=job["id"])
+    except (az.AnalysisError, RuntimeError, ValueError) as exc:
+        # The answers are saved either way; only the optional sentences failed.
+        sentences, sentence_error = {"kept": [], "dropped": []}, str(exc)
+        log.log(audit.ANALYSIS_ERROR, job_id=job["id"], purpose="sentences", error=str(exc)[:500])
+
+    outcome = {**result, "changes": changes, "recheck_analysis_id": aid, "sentences": sentences,
+               "sentence_error": sentence_error, "skipped_skills": result["skipped_skills"]}
+    qstore.submit(set_id, answers, outcome)
+    return qstore.get(set_id)
+
+
+def export_prompt_text(ws: Workspace) -> str:
+    from src.common.prompt_export import export_prompt
+
+    store = ProfileStore(ws.db_path)
+    text = export_prompt(store)
+    AuditLog(ws.audit_path).log(audit.EXPORT_PROMPT, chars=len(text), counts=store.counts())
+    return text

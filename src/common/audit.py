@@ -23,6 +23,9 @@ JOB_CONFIRMED = "job_confirmed"
 ANALYSIS_CHECK = "analysis_check"
 ANALYSIS_SAVED = "analysis_saved"
 ANALYSIS_ERROR = "analysis_error"
+QUESTIONS_ASKED = "questions_asked"
+ANSWERS_SUBMITTED = "answers_submitted"
+EXPORT_PROMPT = "export_prompt"
 
 
 class AuditLog:

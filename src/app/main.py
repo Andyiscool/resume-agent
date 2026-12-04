@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 
 import streamlit as st  # noqa: E402
 
+from src.cassidy import questions as qs  # noqa: E402
 from src.cassidy.analyze import AnalysisError  # noqa: E402
 from src.common import intake, llm  # noqa: E402
 from src.common.jobs import JobStore  # noqa: E402
@@ -25,6 +26,17 @@ from src.common.resumes import ResumeStore  # noqa: E402
 WORKSPACES = {"My data": my_workspace, "Sample data": sample_workspace}
 
 st.set_page_config(page_title="Resume Agent", layout="wide")
+
+# Make selected choices in the question form stand out clearly.
+st.markdown("""
+<style>
+button[data-testid="stBaseButton-pillsActive"] {
+    background-color: #1f6feb !important; color: #ffffff !important; border-color: #1f6feb !important;
+    font-weight: 600 !important;
+}
+button[data-testid="stBaseButton-pillsActive"] * { color: #ffffff !important; }
+</style>
+""", unsafe_allow_html=True)
 
 
 def flash(message: str, kind: str = "success") -> None:
@@ -257,6 +269,175 @@ def cassidy_tab(ws: Workspace) -> None:
         st.info("No analysis for this job and resume yet. Click **Run analysis**.")
         return
     render_analysis(analysis, store.get(job_id))
+    st.divider()
+    check_with_me(ws, job_id, analysis, provider)
+
+
+# ------------------------------------------------------------------ check with me
+def _status_call(message: str, provider: str, fn):
+    """Run ``fn`` inside a progress message; return its result or None after showing the error."""
+    if provider == llm.CLAUDE_CLI:
+        message += " via `claude -p`. This can take a minute or two"
+    with st.status(message + "...", expanded=True) as status:
+        try:
+            result = fn()
+        except (AnalysisError, llm.LLMError, ValueError) as exc:
+            status.update(label="Something went wrong", state="error")
+            st.error(str(exc))
+            if getattr(exc, "raw", ""):
+                with st.expander("Model reply"):
+                    st.text(exc.raw[:20000])
+            return None
+        status.update(label="Done", state="complete", expanded=False)
+    return result
+
+
+def check_with_me(ws: Workspace, job_id: int, analysis: dict, provider: str) -> None:
+    st.markdown("## Check with me")
+    qstore = qs.QuestionStore(ws.db_path)
+    qset = qstore.latest(job_id)
+    newer_analysis = (qset is not None and analysis["provider"] != intake.RECHECK_PROVIDER
+                      and analysis["id"] > qset["analysis_id"])
+    if qset is None or (qset["submitted_at"] and newer_analysis):
+        st.caption("Cassidy asks everything she needs in one form: your experience with each gap skill, "
+                   "and anything the post asks that your resume and saved answers don't cover.")
+        if st.button("Prepare my questions", type="primary", key=f"prep_{job_id}"):
+            made = _status_call("Cassidy is preparing your questions", provider,
+                                lambda: intake.prepare_questions(ws, job_id, provider=provider))
+            if made:
+                st.rerun()
+        if qset is None:
+            return
+    if qset["submitted_at"]:
+        render_outcome(qset)
+    else:
+        question_form(ws, qset, provider)
+
+
+def _answer_state(set_id: int, q: dict) -> dict:
+    k = f"qs{set_id}_{q['id']}"
+    get = st.session_state.get
+    if q["kind"] == "skill":
+        return {"level": get(f"{k}_level"), "where": get(f"{k}_where") or [], "what": get(f"{k}_what") or [],
+                "where_other": get(f"{k}_where_other", ""), "what_other": get(f"{k}_what_other", "")}
+    if q["kind"] == "choice":
+        return {"choice": get(f"{k}_choice")}
+    return {"text": get(f"{k}_text", "")}
+
+
+def _is_answered(q: dict, a: dict) -> bool:
+    if q["kind"] == "skill":
+        return bool(a.get("level"))
+    if q["kind"] == "choice":
+        return bool(a.get("choice"))
+    return bool((a.get("text") or "").strip())
+
+
+def question_form(ws: Workspace, qset: dict, provider: str) -> None:
+    questions = qset["questions"]
+    if not questions:
+        st.success("Cassidy has no questions: your resume and saved answers already cover this job.")
+        if qset["report"]["skipped"]:
+            with st.expander("Not asked, and why"):
+                _table(qset["report"]["skipped"])
+        return
+    set_id = qset["id"]
+    answers = {q["id"]: _answer_state(set_id, q) for q in questions}
+    done = sum(_is_answered(q, answers[q["id"]]) for q in questions)
+    total = len(questions)
+    st.markdown(f"**{total} question{'s' if total != 1 else ''}**, most important for the role first. "
+                "Answer what you can; anything you skip is not saved and can be asked again.")
+    st.progress(done / total, text=f"Answered {done} of {total}")
+
+    with st.container(border=True):
+        for q in questions:
+            k = f"qs{set_id}_{q['id']}"
+            st.markdown(f"**{q['number']}. {q['text']}**")
+            if q["kind"] == "skill":
+                if q.get("example"):
+                    st.caption(f"For example: {q['example']}. · For: {q['requirement']}")
+                else:
+                    st.caption(f"For: {q['requirement']}")
+                level = st.pills("Level", qs.LEVEL_OPTIONS, key=f"{k}_level")
+                if level == qs.LEVEL_A:
+                    where = st.pills("Where (pick all that apply)", q["where_options"], selection_mode="multi",
+                                     key=f"{k}_where")
+                    if qs.WHERE_ELSE in (where or []):
+                        st.text_input("Somewhere else", key=f"{k}_where_other", placeholder="Where?")
+                    what = st.pills("What (pick all that apply)", q["what_options"], selection_mode="multi",
+                                    key=f"{k}_what")
+                    if qs.WHAT_ELSE in (what or []):
+                        st.text_input("Something else", key=f"{k}_what_other", placeholder="What did you do?")
+                    if not where or not what:
+                        st.caption("Without a Where and a What this is saved as **skills list only**.")
+            elif q["kind"] == "choice":
+                st.caption(f"For: {q['requirement']}")
+                st.pills("Answer", q["choices"], key=f"{k}_choice", label_visibility="collapsed")
+            else:
+                st.text_input("Answer", key=f"{k}_text", label_visibility="collapsed",
+                              placeholder="One line")
+            st.write("")
+
+        if st.button(f"Save my answers ({done} of {total})", type="primary", key=f"submit_{set_id}"):
+            out = _status_call("Saving your answers, re-checking the match and writing your sentences", provider,
+                               lambda: intake.submit_answers(ws, set_id, answers, provider=provider))
+            if out:
+                st.rerun()
+
+
+LEVEL_NAMES = {"hands_on": "Hands-on", "studied_only": "Studied only", "will_learn": "Will learn", "no_skills": "No"}
+
+
+def render_outcome(qset: dict) -> None:
+    o = qset["outcome"]
+    st.success(f"Answers saved {qset['submitted_at']}: {len(o['saved'])} saved, "
+               f"{len(o['skipped_skills'])} skill question(s) skipped, {len(o['not_given'])} left as not given yet.")
+    rows = []
+    for item in o["saved"]:
+        if "level" in item:
+            detail = "skills list only" if item.get("skills_list_only") else \
+                "; ".join(x for x in (", ".join(item["where"]), ", ".join(item["what"])) if x)
+            moved = f" (moved from {', '.join(LEVEL_NAMES[t] for t in item['removed_from'])})" \
+                if item["removed_from"] else ""
+            rows.append({"answer": item["skill"], "saved as": LEVEL_NAMES[item["level"]] + moved,
+                         "details": detail, "change": item["action"]})
+        else:
+            rows.append({"answer": item["topic"], "saved as": "Other answers", "details": item["answer"],
+                         "change": item["action"]})
+    _table(rows)
+    if o["skipped_skills"]:
+        st.caption("Skipped, treated as **No for this job only** and not saved, so they can be asked again: "
+                   + ", ".join(o["skipped_skills"]))
+    if o["not_given"]:
+        st.caption("Added to not given yet: " + ", ".join(o["not_given"]))
+
+    st.markdown("### What changed in the match")
+    ch = o["changes"]
+    st.markdown("**Moved to strong**")
+    _table([{"requirement": c["requirement"], "was": c["from"] or "—"} for c in ch["moved_to_strong"]])
+    st.markdown("**Still gaps**")
+    _table([{"requirement": c["requirement"], "now": RATING_LABEL.get(c["rating"], c["rating"]),
+             "was": RATING_LABEL.get(c["was"], c["was"] or "—")} for c in ch["still_gaps"]])
+    if ch.get("other_answered"):
+        st.markdown("**Hidden requirements you answered** (not in the requirements table)")
+        _table([{"requirement": c["requirement"], "skill": c["skill"],
+                 "your answer": LEVEL_NAMES[c["level"]] + (" (skills list only)" if c["skills_list_only"] else "")}
+                for c in ch["other_answered"]])
+
+    sentences = o["sentences"]
+    if sentences["kept"] or sentences["dropped"] or o.get("sentence_error"):
+        st.markdown("### Sentences you can use")
+        st.caption("Built only from your resume and saved answers, and checked in code. "
+                   "Any sentence that used something else was dropped.")
+        for s_ in sentences["kept"]:
+            kind = "Interview" if s_["kind"] == "interview" else "Cover letter"
+            st.markdown(f"- **{s_['skill']}** ({kind}): {s_['sentence']}")
+        if o.get("sentence_error"):
+            st.warning(f"Sentences could not be written: {o['sentence_error']}")
+        if sentences["dropped"]:
+            with st.expander(f"Dropped sentences ({len(sentences['dropped'])})"):
+                _table([{"skill": d["skill"], "sentence": d["sentence"], "why": "; ".join(d["problems"])}
+                        for d in sentences["dropped"]])
 
 
 def _table(rows: list[dict]) -> None:
@@ -371,7 +552,9 @@ def profile_tab(ws: Workspace) -> None:
     if rows:
         st.dataframe(
             [{"skill": r["skill"], "where": r["where_used"] or "— not given yet",
-              "what": r["what_did"] or "— not given yet"} for r in rows],
+              "what": r["what_did"] or "— not given yet",
+              "use": "skills list only" if store.is_skills_list_only(r) else "bullets and skills list"}
+             for r in rows],
             hide_index=True, width="stretch",
         )
     else:
@@ -395,6 +578,18 @@ def profile_tab(ws: Workspace) -> None:
         _bullets([f"**{a['topic']}**: {a['answer']}" if a["topic"] else a["answer"] for a in store.other_answers()])
         st.markdown("### Not given yet")
         _bullets([n["item"] for n in store.not_given_yet()])
+
+    st.markdown("### Export prompt file")
+    st.caption("Writes your current lists, answers, rules and steps back out in the same text format as the "
+               "file you import, so you can keep a backup.")
+    key = f"export_{ws.name}"
+    if st.button("Export prompt file", key=f"{key}_btn"):
+        st.session_state[key] = intake.export_prompt_text(ws)
+    if st.session_state.get(key):
+        st.download_button("Download resume_prompt_export.txt", st.session_state[key],
+                           file_name=f"resume_prompt_export_{ws.name}.txt", mime="text/plain")
+        with st.expander("Preview"):
+            st.text(st.session_state[key])
 
     st.markdown("### Rules and steps")
     st.caption("Stored for Cassidy and Max to follow in later stages.")

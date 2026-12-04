@@ -265,6 +265,19 @@ def find_skills(skills: list[str], row: dict) -> list[str]:
     return hits
 
 
+def _tokens(s: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9+#]+", _norm(s).lower()) if len(w) > 2}
+
+
+def same_requirement(a: str, b: str) -> bool:
+    """Same requirement despite small wording changes (case, punctuation, a note in brackets)."""
+    na, nb = _norm(a).lower().rstrip(". "), _norm(b).lower().rstrip(". ")
+    if na == nb or (min(len(na), len(nb)) > 12 and (na in nb or nb in na)):
+        return True
+    ta, tb = _tokens(a), _tokens(b)
+    return bool(ta and tb) and len(ta & tb) / len(ta | tb) >= 0.6
+
+
 @dataclass
 class CheckReport:
     quotes_verified: int = 0
@@ -282,10 +295,24 @@ class CheckReport:
 
 
 def apply_checks(result: dict, *, resume_text: str, job_text: str, website_text: str,
-                 store: ProfileStore) -> tuple[dict, CheckReport]:
-    """Return a checked copy of ``result`` and a report of what changed."""
+                 store: ProfileStore, job_no: list[str] = (),
+                 strong_skills: set[str] = frozenset(),
+                 requirement_skills: dict[str, str] | None = None) -> tuple[dict, CheckReport]:
+    """Return a checked copy of ``result`` and a report of what changed.
+
+    ``job_no``: skills treated as "no" for this job only (skipped questions).
+    ``strong_skills``: skills just confirmed hands-on with where and what; a
+    requirement they support is rated strong (unless the years check objects).
+    ``requirement_skills``: requirement text -> skill asked about it, so an
+    answer applies to its requirement even when the wording differs.
+    The unchecked model output is kept under ``model_output`` so the checks can
+    be re-run later with new answers.
+    """
     out = json.loads(json.dumps(result))
+    out.pop("model_output", None)
+    out["model_output"] = json.loads(json.dumps(out))
     rep = CheckReport()
+    strong_keys = {s.lower() for s in strong_skills}
     studied, will, no = store.studied_only(), store.will_learn(), store.no_skills()
     hands = store.hands_on()
     hands_by_name = {h["skill"]: h for h in hands}
@@ -294,6 +321,9 @@ def apply_checks(result: dict, *, resume_text: str, job_text: str, website_text:
     for row in out["requirements_table"]:
         row.setdefault("note", "")
         notes = [row["note"]] if row["note"] else []
+        for req, skill in (requirement_skills or {}).items():
+            if same_requirement(req, row["requirement"]) and skill not in row.setdefault("skills", []):
+                row["skills"].append(skill)
 
         # 1. quote verification
         quote = row.get("resume_quote", "").strip()
@@ -316,7 +346,9 @@ def apply_checks(result: dict, *, resume_text: str, job_text: str, website_text:
             row["saved_answer"] = h["skill"] + (f" ({h['where_used']})" if h["where_used"] else "") + \
                 (f": {h['what_did']}" if h["what_did"] else "")
             row["support_source"] = SRC_SAVED
-            if row["rating"] == NO_MATCH:
+            if h["skill"].lower() in strong_keys and not ProfileStore.is_skills_list_only(h):
+                row["rating"] = STRONG
+            elif row["rating"] == NO_MATCH:
                 row["rating"] = PARTIAL
             rep.saved_answer_support.append({"requirement": row["requirement"], "skill": h["skill"]})
         elif row["support_source"] != SRC_RESUME:
@@ -346,6 +378,16 @@ def apply_checks(result: dict, *, resume_text: str, job_text: str, website_text:
                 rep.blocked_ratings.append({"requirement": row["requirement"], "skills": hits,
                                             "from": before, "to": label})
                 break
+        else:
+            # Skipped on the form: "no" for this job only, unless something else supports the row.
+            hits = find_skills(list(job_no), row)
+            if hits and row["support_source"] not in (SRC_RESUME, SRC_SAVED):
+                before = row["rating"]
+                row["rating"] = NO_MATCH
+                row["blocked_skills"] = hits
+                notes.append(f"{', '.join(hits)} was skipped on the form, so it counts as no for this job.")
+                rep.blocked_ratings.append({"requirement": row["requirement"], "skills": hits,
+                                            "from": before, "to": NO_MATCH, "job_only": True})
 
         # 4. years asked vs. years shown
         asked, shown = row.get("years_asked"), row.get("years_shown")
@@ -406,6 +448,70 @@ def apply_checks(result: dict, *, resume_text: str, job_text: str, website_text:
     return out, rep
 
 
+# ------------------------------------------------------------------ re-check
+def model_output_of(checked: dict) -> dict:
+    """The unchecked model output behind a saved analysis.
+
+    Analyses saved before ``model_output`` existed are rebuilt from the checked
+    rows: ratings changed by the checks go back to "no match" and the added
+    gap placeholders are dropped, so re-running the checks never inflates them.
+    """
+    if "model_output" in checked:
+        return json.loads(json.dumps(checked["model_output"]))
+    raw = {k: json.loads(json.dumps(v)) for k, v in checked.items()}
+    for row in raw["requirements_table"]:
+        for key in ("support_source", "saved_answer", "blocked_skills", "note"):
+            row.pop(key, None)
+        if row["rating"] not in MODEL_RATINGS:
+            row["rating"] = NO_MATCH
+    raw["gaps"] = [{k: g[k] for k in ("requirement", "closest_experience", "how_it_transfers")}
+                   for g in raw["gaps"] if g.get("how_it_transfers") != "not given by the analysis"]
+    return raw
+
+
+def rating_changes(before: dict, after: dict) -> dict:
+    """Which requirements moved to strong, which stay gaps, and any other moves."""
+    old = {_norm(r["requirement"]).lower(): r["rating"] for r in before["requirements_table"]}
+    moved_to_strong, still_gaps, other_moves = [], [], []
+    for r in after["requirements_table"]:
+        prev = old.get(_norm(r["requirement"]).lower())
+        if r["rating"] == STRONG and prev != STRONG:
+            moved_to_strong.append({"requirement": r["requirement"], "from": prev})
+        elif r["rating"] != STRONG:
+            still_gaps.append({"requirement": r["requirement"], "rating": r["rating"], "was": prev})
+            if prev and prev != r["rating"]:
+                other_moves.append({"requirement": r["requirement"], "from": prev, "to": r["rating"]})
+    return {"moved_to_strong": moved_to_strong, "still_gaps": still_gaps, "other_moves": other_moves}
+
+
+# ------------------------------------------------------------------ model calls
+def ask_json(system: str, user: str, validate_fn, *, audit: AuditLog, provider: str | None,
+             purpose: str, log: dict) -> tuple[dict, llm.LLMResult, int]:
+    """Ask for JSON, validate it, retry once with the errors, else raise AnalysisError."""
+    errors: list[str] = []
+    reply = None
+    for attempt in (1, 2):
+        prompt = user if attempt == 1 else (
+            f"{user}\n\nYour previous reply was not valid. Problems:\n- " + "\n- ".join(errors)
+            + "\nReply again with one JSON object only, matching the schema exactly."
+        )
+        reply = llm.complete(system, prompt, agent=AGENT, provider=provider, audit=audit,
+                             purpose=f"{purpose} attempt {attempt}")
+        try:
+            obj = extract_json(reply.text)
+            errors = validate_fn(obj)
+        except (ValueError, json.JSONDecodeError) as exc:
+            obj, errors = None, [f"not valid JSON: {exc}"]
+        audit.log(ANALYSIS_CHECK, check="schema", purpose=purpose, attempt=attempt, ok=not errors,
+                  errors=errors, **log)
+        if not errors:
+            return obj, reply, attempt
+    raise AnalysisError(
+        "The model's reply did not match the expected format after one retry:\n- " + "\n- ".join(errors),
+        raw=reply.text if reply else "",
+    )
+
+
 # ------------------------------------------------------------------ run
 @dataclass
 class AnalysisRun:
@@ -426,26 +532,11 @@ def analyze(job: dict, resume_text: str, store: ProfileStore, *, audit: AuditLog
 
     system = build_system(rules)
     user = build_user(job, resume_text, store)
-    errors: list[str] = []
-    reply = None
-    for attempt in (1, 2):
-        prompt = user if attempt == 1 else (
-            f"{user}\n\nYour previous reply was not valid. Problems:\n- " + "\n- ".join(errors)
-            + "\nReply again with one JSON object only, matching the schema exactly."
-        )
-        reply = llm.complete(system, prompt, agent=AGENT, provider=provider, audit=audit,
-                             purpose=f"analysis attempt {attempt}")
-        obj, errors = parse_reply(reply.text)
-        audit.log(ANALYSIS_CHECK, check="schema", job_id=job_id, attempt=attempt, ok=not errors,
-                  errors=errors)
-        if obj is not None:
-            checked, rep = apply_checks(obj, resume_text=resume_text, job_text=job["text"],
-                                        website_text=job.get("website_text", ""), store=store)
-            report = rep.as_dict()
-            audit.log(ANALYSIS_CHECK, check="deterministic", job_id=job_id, ok=True, **report)
-            return AnalysisRun(result=checked, checks=report, provider=reply.provider,
-                               model=reply.model, attempts=attempt)
-    raise AnalysisError(
-        "The model's reply did not match the expected format after one retry:\n- " + "\n- ".join(errors),
-        raw=reply.text if reply else "",
-    )
+    obj, reply, attempts = ask_json(system, user, validate, audit=audit, provider=provider,
+                                    purpose="analysis", log={"job_id": job_id})
+    checked, rep = apply_checks(obj, resume_text=resume_text, job_text=job["text"],
+                                website_text=job.get("website_text", ""), store=store)
+    report = rep.as_dict()
+    audit.log(ANALYSIS_CHECK, check="deterministic", job_id=job_id, ok=True, **report)
+    return AnalysisRun(result=checked, checks=report, provider=reply.provider, model=reply.model,
+                       attempts=attempts)

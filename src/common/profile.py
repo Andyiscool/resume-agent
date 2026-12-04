@@ -13,11 +13,18 @@ Tables
 - prompt_imports  history of imports (source name, time, hash, counts)
 
 Importing a prompt file replaces every table above except prompt_imports.
+Answers from Cassidy's "Check with me" form are written with
+:meth:`ProfileStore.set_skill`, :meth:`ProfileStore.set_other_answer` and
+:meth:`ProfileStore.add_not_given`; a skill is only ever in one list.
+
+A hands-on entry with no "where" or no "what" is "skills list only": it may
+appear in a skills list but not in a bullet.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +32,33 @@ from pathlib import Path
 from src.common.prompt_parser import ParsedPrompt
 
 SKILL_LISTS = ("studied_only", "will_learn", "no_skills")
+LEVELS = ("hands_on", *SKILL_LISTS)
+SKILLS_LIST_ONLY = "skills list only"
+
+
+def _skill_key(name: str) -> str:
+    base = re.sub(r"\s*\([^)]*\)", "", name)
+    return re.sub(r"\s+", " ", base).strip().lower()
+
+
+def same_skill(a: str, b: str) -> bool:
+    """Case-insensitive match, also ignoring a parenthetical note: 'Git (basic)' == 'git'."""
+    return a.strip().lower() == b.strip().lower() or (bool(_skill_key(a)) and _skill_key(a) == _skill_key(b))
+
+
+def clean_skill_name(name: str) -> str:
+    """Skill names are stored so they survive the prompt-file round trip (no commas, semicolons or colons)."""
+    return re.sub(r"\s+", " ", re.sub(r"[,;:]", " ", name)).strip()
+
+
+def _merge(existing: str, new_parts: list[str], sep: str) -> str:
+    """Append each new part unless the existing text already contains it."""
+    out = existing.strip()
+    for n in new_parts:
+        n = n.strip()
+        if n and n.lower() not in out.lower():
+            out = f"{out}{sep}{n}" if out else n
+    return out
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prompt_imports (
@@ -127,6 +161,115 @@ class ProfileStore:
 
     def hands_on(self) -> list[dict]:
         return [dict(r) for r in self._rows("SELECT skill, where_used, what_did FROM hands_on ORDER BY id")]
+
+    @staticmethod
+    def is_skills_list_only(entry: dict) -> bool:
+        return not entry["where_used"].strip() or not entry["what_did"].strip()
+
+    def find_skill(self, skill: str) -> list[tuple[str, int, str]]:
+        """Every (table, row id, stored name) whose skill is the same as ``skill``."""
+        hits = []
+        for table in LEVELS:
+            for r in self._rows(f"SELECT id, skill FROM {table} ORDER BY id"):
+                if same_skill(r["skill"], skill):
+                    hits.append((table, r["id"], r["skill"]))
+        return hits
+
+    def level_of(self, skill: str) -> str | None:
+        hits = self.find_skill(skill)
+        return hits[0][0] if hits else None
+
+    # ------------------------------------------------------------ answer writes
+    def set_skill(self, skill: str, level: str, where: list[str] = (), what: list[str] = ()) -> dict:
+        """Record one answer. The skill ends up in exactly one list.
+
+        - Hands-on: an existing hands-on entry is extended with new places and
+          activities; otherwise a new entry is added. Blank where/what means
+          "skills list only".
+        - Studied only / will learn / no: added to that list.
+        Any copy of the skill in another list is removed (upgrade or correction).
+        Returns {"skill", "level", "action", "removed_from"}.
+        """
+        if level not in LEVELS:
+            raise ValueError(level)
+        skill = clean_skill_name(skill)
+        where = [re.sub(r"[;]", ",", w).strip() for w in where if w.strip()]
+        what = [re.sub(r"[;()]", " ", w).strip() for w in what if w.strip()]
+        what = [re.sub(r"\s+", " ", w) for w in what]
+        hits = self.find_skill(skill)
+        conn = self._conn()
+        try:
+            with conn:
+                keep = next(((t, i, n) for t, i, n in hits if t == level), None)
+                removed = sorted({t for t, i, n in hits if (t, i, n) != keep})
+                for t, i, _ in hits:
+                    if (t, i, _) != keep:
+                        conn.execute(f"DELETE FROM {t} WHERE id = ?", (i,))
+                if level == "hands_on":
+                    if keep:
+                        row = conn.execute("SELECT where_used, what_did FROM hands_on WHERE id = ?",
+                                           (keep[1],)).fetchone()
+                        new_where = _merge(row["where_used"], where, ", ")
+                        new_what = _merge(row["what_did"], what, "; ")
+                        changed = (new_where, new_what) != (row["where_used"], row["what_did"])
+                        conn.execute("UPDATE hands_on SET where_used = ?, what_did = ? WHERE id = ?",
+                                     (new_where, new_what, keep[1]))
+                        action = "extended" if changed else "unchanged"
+                    else:
+                        conn.execute("INSERT INTO hands_on (skill, where_used, what_did) VALUES (?, ?, ?)",
+                                     (skill, ", ".join(where), "; ".join(what)))
+                        action = "moved" if removed else "added"
+                else:
+                    if keep:
+                        action = "unchanged"
+                    else:
+                        conn.execute(f"INSERT INTO {level} (skill) VALUES (?)", (skill,))
+                        action = "moved" if removed else "added"
+        finally:
+            conn.close()
+        return {"skill": keep[2] if keep else skill, "level": level, "action": action, "removed_from": removed}
+
+    def set_other_answer(self, topic: str, answer: str) -> str:
+        """Add or rewrite an answer; the same topic is never stored twice.
+        A matching not-given-yet item is removed. Returns "added" or "rewritten"."""
+        topic = re.sub(r"\s+", " ", topic.replace(":", " -")).strip()
+        answer = re.sub(r"\s+", " ", answer).strip()
+        conn = self._conn()
+        try:
+            with conn:
+                row = conn.execute("SELECT id FROM other_answers WHERE lower(topic) = lower(?)", (topic,)).fetchone()
+                if row:
+                    conn.execute("UPDATE other_answers SET answer = ? WHERE id = ?", (answer, row["id"]))
+                    action = "rewritten"
+                else:
+                    conn.execute("INSERT INTO other_answers (topic, answer) VALUES (?, ?)", (topic, answer))
+                    action = "added"
+                conn.execute("DELETE FROM not_given_yet WHERE lower(item) = lower(?)", (topic,))
+        finally:
+            conn.close()
+        return action
+
+    def add_not_given(self, item: str, context: str = "Not given yet") -> bool:
+        item = re.sub(r"\s+", " ", item.replace(";", ",")).strip()
+        if "not given" not in context.lower():
+            context = f"Not given yet ({context})"
+        if any(n["item"].lower() == item.lower() for n in self.not_given_yet()):
+            return False
+        conn = self._conn()
+        try:
+            with conn:
+                conn.execute("INSERT INTO not_given_yet (item, context) VALUES (?, ?)", (item, context))
+        finally:
+            conn.close()
+        return True
+
+    def snapshot(self) -> dict:
+        """Everything a prompt import sets, for comparisons."""
+        return {
+            "hands_on": self.hands_on(), "studied_only": self.studied_only(), "will_learn": self.will_learn(),
+            "no_skills": self.no_skills(), "team_notes": self.team_notes(), "other_answers": self.other_answers(),
+            "not_given_yet": self.not_given_yet(), "sections": self.sections(), "meta": self.meta(),
+        }
 
     def skills(self, table: str) -> list[str]:
         if table not in SKILL_LISTS:

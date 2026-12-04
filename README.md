@@ -5,7 +5,7 @@ A single-user Streamlit site that reviews a resume you wrote against a job post.
 - **Cassidy, career advisor.** Reads the job post, breaks down the role, matches it to your resume, finds the gaps, and asks you every question she has in one form.
 - **Max, resume editor.** Suggests line-by-line edits to *your* resume. Each suggestion names the job requirement it supports and the fact it rests on. You accept, edit or reject each one.
 
-> **Status: Stage 2.** Intake (resume and job post), Profile and Cassidy's job analysis work. Cassidy's questions form and Max arrive in a later stage.
+> **Status: Stage 3.** Intake (resume and job post), Profile, Cassidy's job analysis and her "Check with me" question form work. Max (resume edits) arrives in a later stage.
 >
 > **No API key needed:** if [Claude Code](https://claude.com/claude-code) is installed and signed in, the app uses your local `claude -p` command. Groq and Anthropic keys are optional.
 
@@ -26,7 +26,8 @@ The tool is built around one rule: **nothing goes on your resume unless you have
 | **Intake: Job** | Give the official job post URL (and optionally the company website), or paste the job text. The URL is fetched once, server-side, and its readable text is extracted. If the fetch fails, hits a login wall or returns too little text, the app says so and asks you to paste the text. The title, company and location that were read are shown with a **This is the right job** button. Each job is saved with its source (URL or pasted) and date. |
 | **Intake: Resume** | Upload a resume (PDF, DOCX or TXT). Each upload is saved as a timestamped version, its text is extracted and shown so you can check it, and you choose which version is active. |
 | **Cassidy** | Analyses a confirmed job against the active resume and your profile (see below). Pick the job and the provider, then **Run analysis** / **Re-run analysis**. A progress message shows while the model works; claude-cli can take a minute or two. |
-| **Profile** | Import your resume prompt file (plain text). Shows everything loaded from it, grouped by list: hands-on, studied only, will learn, no, notes on past teams, other answers, not given yet, and the rules and steps the agents will follow. Importing again replaces the previous import. |
+| **Cassidy: Check with me** | One form with every question Cassidy has about this job (see below). Your answers are saved to your profile, the match is re-checked, and you get interview and cover-letter sentences for skills you studied or will learn. |
+| **Profile** | Import your resume prompt file (plain text), or **Export prompt file** to download your current lists in the same format as a backup. Shows everything loaded from it, grouped by list: hands-on, studied only, will learn, no, notes on past teams, other answers, not given yet, and the rules and steps the agents will follow. Importing again replaces the previous import. |
 | Max | "Coming in a later stage." |
 
 ## Cassidy's analysis (Stage 2)
@@ -56,6 +57,47 @@ Cassidy's tab shows:
 - **Sources.** Hidden-requirement and culture lines are checked against the job post or website text. A "website" fact is dropped when no website was fetched.
 
 Every model call and every check result is written to the audit log.
+
+## Check with me (Stage 3)
+
+After the analysis, click **Prepare my questions**. `src/cassidy/questions.py` asks the model for one set of questions, then code enforces the rules:
+
+- **What is asked:** one skill question for every gap (partial or no match), every hidden requirement about your own experience, and every skill where it is unclear whether you have it. Non-skill questions (on call, location, team size...) get their own fitting choices. Open questions are one line each and come last.
+- **What is never asked:** anything already in your hands-on, studied-only, will-learn or "no" lists or under other answers, and anything your active resume already shows.
+- **One skill per question.** A question that joins two skills ("Jira or Confluence") is split into two.
+- **Wording:** "What is your experience with X?" with a short example of what counts.
+- **Three parts per skill question, shown together:**
+  - **Level:** exactly "A. Hands-on (I used it in a job or project)", "B. Studied only (course or certification prep, or learning it now)", "C. Will learn", "D. No".
+  - **Where** (only for Hands-on, pick several): the roles and projects found in your resume, most likely first, plus "Personal or self-study project" and "Somewhere else".
+  - **What** (only for Hands-on, pick several): two to four modest choices, from basic to more involved, plus "Something else". A choice that claims a number, a result or a scale is dropped in code.
+  - A one-line box appears for "Somewhere else" or "Something else".
+
+Every question is on one screen, numbered and ordered by how much it matters for the role, with the total at the top, an "answered X of N" counter and one **Save my answers** button. Selected choices are highlighted. There is no second round.
+
+**What happens to your answers**
+
+| Answer | Saved as |
+| --- | --- |
+| Hands-on | Hands-on list, with where and what exactly as picked. If Where or What is blank, the skill is **skills list only** (it can go in a skills list, not in a bullet). |
+| Studied only / Will learn / No | That list. |
+| Non-skill and open answers | Other answers. Answers that apply to one job only (such as relocating) carry the company name and date. |
+| Skipped skill question | Not saved. Treated as No **for this job only**, so it can be asked again later. |
+| Skipped open question | Not-given-yet list. |
+
+A skill is only ever in one list. An answer that upgrades or corrects an earlier one moves the skill. A new place or activity for an existing hands-on skill extends that entry.
+
+After you save, the Stage 2 checks run again with the new answers and show which requirements **moved to strong** and which **stay gaps**. A requirement moves to strong when you confirm the skill behind it as hands-on with a Where and a What. Cassidy then writes one interview sentence per Studied-only answer and one cover-letter sentence per Will-learn answer. Code checks that each sentence:
+- names the skill
+- lists facts that appear word for word in your resume or saved answers
+- uses no number and no name that isn't in them
+
+Any sentence that fails is dropped and shown separately with the reason.
+
+Questions asked, answers saved, the re-check and every sentence check are written to the audit log.
+
+### Export prompt file
+
+**Profile → Export prompt file** writes your current lists, other answers, not-given-yet items, rules and steps in the same text format you import. Importing that file again gives the same profile.
 
 ### Prompt file format
 
@@ -129,8 +171,10 @@ Everything you upload lives under `data/` (resume versions, prompt-file copies, 
 src/common/   llm.py (provider switch), profile.py (SQLite store), prompt_parser.py,
               resume_text.py (PDF/DOCX/TXT extraction), resumes.py (versions),
               jobs.py (job fetch, text extraction, job + analysis store),
-              intake.py (import actions), audit.py (append-only log), paths.py
+              prompt_export.py (profile -> prompt file), intake.py (app actions),
+              audit.py (append-only log), paths.py
 src/cassidy/  analyze.py: job analysis, JSON schema, retry and code checks
+              questions.py: Check with me questions, saving answers, sentences
 src/max/      resume editor (later stage)
 src/app/      Streamlit app (main.py)
 sample/       invented sample resume, prompt file and job post
@@ -143,4 +187,10 @@ tests/        pytest suite (uses sample/ only, never data/)
 pytest
 ```
 
-The suite runs offline: every LLM provider (including `claude -p`) and every HTTP fetch is mocked, `.env` is not loaded, and every test writes to a temporary directory. A final test checks that `data/` was not touched. Stage 2 tests cover fetch failures falling back to paste, quote verification, studied-only skills never rated as a match, and schema validation with one retry.
+The suite runs offline: every LLM provider (including `claude -p`) and every HTTP fetch is mocked, `.env` is not loaded, and every test writes to a temporary directory. A final test checks that `data/` was not touched. Stage 2 tests cover fetch failures falling back to paste, quote verification, studied-only skills never rated as a match, and schema validation with one retry. Stage 3 tests cover:
+- already-answered skills never being asked again
+- no question joining two skills
+- Hands-on without Where or What being saved as skills list only
+- skipped questions not being saved as No
+- an upgraded answer leaving the skill in exactly one list
+- export followed by import giving the same profile

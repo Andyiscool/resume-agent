@@ -287,3 +287,35 @@ def test_saved_other_answer_supports_and_unsupported_match_is_downgraded(store):
     dc = r["Experience running a data center"]
     assert dc["rating"] == "no match" and "no resume line or saved answer" in dc["note"]
     assert rep.unsupported_matches == [{"requirement": dc["requirement"], "from": "strong"}]
+
+
+def test_answer_applies_to_its_requirement_despite_wording(store):
+    store.set_skill("Laptop repair", "hands_on", ["Help Desk Assistant, Lakeside Community College (invented)"],
+                    ["Replaced a laptop drive"])
+    store.set_skill("Badge printers", "studied_only")
+    res = valid_result()
+    res["requirements_table"] = [row("Fixing laptops and scanners for depot staff", "", "no match"),
+                                 row("Printing staff badges", "", "partial")]
+    out, _ = az.apply_checks(res, resume_text=sample_resume_text(), job_text=sample_job_text(), website_text="",
+                             store=store, strong_skills={"Laptop repair"},
+                             requirement_skills={"Fixing laptops and scanners for depot staff.": "Laptop repair",
+                                                 "printing staff badges": "Badge printers"})
+    r = rows_by_req(out)
+    assert r["Fixing laptops and scanners for depot staff"]["rating"] == "strong"
+    assert r["Printing staff badges"]["rating"] == "studied only"
+    assert az.same_requirement("Clear written communication.", "clear written communication")
+    assert not az.same_requirement("Linux administration", "Docker containers")
+
+
+def test_skipped_skill_blocks_only_unsupported_rows(store):
+    res = valid_result()
+    res["requirements_table"] = [row("Experience with Jira", "", "partial"),
+                                 row("Barcode scanners or label printers", "", "partial")]
+    out, rep = az.apply_checks(res, resume_text=sample_resume_text(), job_text=sample_job_text(), website_text="",
+                               store=store, job_no=["Jira", "Barcode scanners"])
+    r = rows_by_req(out)
+    assert r["Experience with Jira"]["rating"] == "no match"
+    assert "skipped on the form" in r["Experience with Jira"]["note"]
+    # label printers is hands-on in the sample profile, so the row keeps its support.
+    assert r["Barcode scanners or label printers"]["rating"] == "partial"
+    assert store.no_skills() == ["Salesforce administration"]      # nothing was saved as No
