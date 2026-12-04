@@ -13,7 +13,7 @@ def test_import_fills_every_table(tmp_path):
     store.replace_import(parse_prompt(text), "sample_prompt.txt", text)
     assert store.counts() == {
         "hands_on": 9, "studied_only": 5, "will_learn": 2, "no_skills": 1,
-        "team_notes": 2, "other_answers": 2, "not_given_yet": 2, "prompt_sections": 5,
+        "team_notes": 2, "other_answers": 4, "not_given_yet": 2, "prompt_sections": 5,
     }
     assert store.hands_on()[0] == {"skill": "Python", "where_used": "Brightwater Logistics, class project",
                                    "what_did": "wrote scripts that clean CSV exports; scheduled a nightly report"}

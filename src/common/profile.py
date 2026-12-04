@@ -263,6 +263,18 @@ class ProfileStore:
             conn.close()
         return True
 
+    def set_meta(self, key: str, value: str) -> str | None:
+        """Set one prompt_meta value (e.g. the "last updated" note). Returns the previous value."""
+        before = self.meta().get(key)
+        conn = self._conn()
+        try:
+            with conn:
+                conn.execute("INSERT INTO prompt_meta (key, value) VALUES (?, ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+        finally:
+            conn.close()
+        return before
+
     def snapshot(self) -> dict:
         """Everything a prompt import sets, for comparisons."""
         return {

@@ -43,6 +43,10 @@ class Workspace:
         return self.root / "prompts"
 
     @property
+    def exports_dir(self) -> Path:
+        return self.root / "exports"
+
+    @property
     def audit_path(self) -> Path:
         return self.root / "audit.jsonl"
 

@@ -633,6 +633,60 @@ def profile_tab(ws: Workspace) -> None:
             st.text(body)
 
 
+# ------------------------------------------------------------------ jobs
+def _open_in(ws_name: str, job_id: int, tab: str, draft_id: int | None = None) -> None:
+    """Callback: preselect the job (and draft) in another tab."""
+    if tab == "Cassidy":
+        st.session_state[f"cassidy_pick_{ws_name}"] = job_id
+        st.session_state[f"cassidy_job_{ws_name}"] = job_id
+    else:
+        st.session_state[f"max_job_{ws_name}"] = job_id
+        if draft_id is not None:
+            st.session_state[f"max_draft_{ws_name}_{job_id}"] = draft_id
+    flash(f"Job #{job_id} is selected. Open the {tab} tab.", "info")
+
+
+def _delete_job(ws: Workspace, job_id: int) -> None:
+    from src.common.job_overview import delete_job
+
+    out = delete_job(ws, job_id)
+    for k in [k for k in st.session_state if str(k).endswith(f"_{job_id}") or k in
+              (f"cassidy_pick_{ws.name}", f"cassidy_job_{ws.name}", f"max_job_{ws.name}")]:
+        st.session_state.pop(k, None)
+    flash(f"Job #{job_id} deleted with {out['analyses']} analyses, {out['max_drafts']} drafts and "
+          f"{out['files']} files. Your profile was not changed.")
+
+
+def jobs_tab(ws: Workspace) -> None:
+    from src.common.job_overview import overview
+
+    st.subheader("Jobs")
+    rows = overview(ws)
+    if not rows:
+        st.info("No jobs yet. Read a job post on the Intake tab.")
+        return
+    _table([{"#": r["id"], "company": r["company"], "role": r["role"], "date": r["date"], "status": r["status"]}
+            for r in rows])
+    for r in rows:
+        with st.expander(f"#{r['id']} · {r['role'] or 'untitled'} · {r['company'] or '—'} · {r['status']}"):
+            c = st.columns(3)
+            c[0].button("Open analysis", key=f"jobs_an_{r['id']}", disabled=r["analysis_id"] is None,
+                        on_click=_open_in, args=(ws.name, r["id"], "Cassidy"))
+            c[1].button("Open latest draft", key=f"jobs_dr_{r['id']}", disabled=not r["draft_ids"],
+                        on_click=_open_in, args=(ws.name, r["id"], "Max", r["draft_ids"][0] if r["draft_ids"] else None))
+            if r["final"]:
+                st.caption(f"Finalized {r['final']['finalized_at']} · {r['final']['file_name']}")
+            if r["files"]:
+                st.markdown("**Final files**")
+                for i, f in enumerate(r["files"]):
+                    st.download_button(f.name, f.read_bytes(), file_name=f.name, key=f"jobs_file_{r['id']}_{i}")
+            st.markdown("**Delete this job**")
+            sure = st.checkbox("Delete the job, its analyses, questions, drafts and final files (your profile "
+                               "lists and answers stay)", key=f"jobs_sure_{r['id']}")
+            st.button("Delete job", key=f"jobs_del_{r['id']}", disabled=not sure, on_click=_delete_job,
+                      args=(ws, r["id"]))
+
+
 # ------------------------------------------------------------------ main
 def main() -> None:
     if "workspace_next" in st.session_state:  # set before the radio is drawn
@@ -642,13 +696,15 @@ def main() -> None:
     st.caption(f"Workspace: {'Sample data (invented)' if ws.name == 'sample' else 'My data'}")
     show_flash()
 
-    intake_t, cassidy_t, max_t, profile_t = st.tabs(["Intake", "Cassidy", "Max", "Profile"])
+    intake_t, cassidy_t, max_t, jobs_t, profile_t = st.tabs(["Intake", "Cassidy", "Max", "Jobs", "Profile"])
     with intake_t:
         intake_tab(ws)
     with cassidy_t:
         cassidy_tab(ws)
     with max_t:
         max_tab(ws)
+    with jobs_t:
+        jobs_tab(ws)
     with profile_t:
         profile_tab(ws)
 

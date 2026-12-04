@@ -17,7 +17,9 @@ from src.common import llm
 from src.common.jobs import JobStore
 from src.common.paths import Workspace
 from src.common.resumes import ResumeStore
+from src.common import intake
 from src.max import drafts as dr
+from src.max import export as ex
 from src.max import gate
 
 STATUS = {dr.PENDING: "⚪ waiting for you", dr.ACCEPTED: "✅ accepted", dr.EDITED: "✏️ accepted (your edit)",
@@ -344,3 +346,108 @@ def max_tab(ws: Workspace) -> None:
         st.caption("Your original plus accepted edits. Changed and new lines are highlighted.")
         st.markdown(preview_html(ses.resume["text"], working.render()), unsafe_allow_html=True)
 
+    st.divider()
+    finish_section(ws, ses, working.render())
+
+
+
+# ------------------------------------------------------------------ finish
+def _pages(pdf: bytes) -> list:
+    """PNG previews of each page (pypdfium2); empty if it is not installed."""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return []
+    doc = pdfium.PdfDocument(pdf)
+    return [doc[i].render(scale=1.4).to_pil() for i in range(len(doc))]
+
+
+def _finalize(ws: Workspace, result: ex.ExportResult) -> None:
+    try:
+        out = ex.finalize(ws, result)
+    except dr.DraftError as exc:
+        _flash(str(exc), "error")
+        return
+    _flash(f"Job finalized. Your profile's last-updated note is now: {out['note']}")
+
+
+def finish_section(ws: Workspace, ses: dr.Session, working_text: str) -> None:
+    draft_id, job = ses.draft["id"], ses.job
+    st.markdown("## Finish")
+    st.caption("Builds the PDF from the working resume above (one column, Helvetica, US Letter) and runs the final "
+               "checks in code. The download appears only when every check passes.")
+    leave = st.checkbox("Leave the company out of the file name", key=f"max_leave_{draft_id}")
+    key = f"max_final_{draft_id}_{leave}"
+    if st.button("Build final PDF", type="primary", key=f"max_build_{draft_id}"):
+        with st.spinner("Building the PDF and checking it..."):
+            try:
+                st.session_state[key] = (ex.build(ws, draft_id, leave_company_out=leave), working_text)
+            except dr.DraftError as exc:
+                st.error(str(exc))
+    stored = st.session_state.get(key)
+    if not stored:
+        return
+    result, built_from = stored
+    if built_from != working_text:
+        st.warning("The working resume changed since this PDF was built. Build it again.")
+        return
+
+    st.markdown("**Checks**")
+    for c in result.checks:
+        st.markdown(f"{'✅' if c['ok'] else '❌'} **{c['check']}**: {c['detail']}")
+    loc = f"Header location: {result.location} (from your saved answers)" if result.location else \
+        "Header location: none saved, so the resume's own contact line is used"
+    if result.final.replaced_location:
+        loc += f", replacing “{result.final.replaced_location}”"
+    st.caption(f"{loc}. Font {result.font_pt:g} pt, {result.pages} page(s), target {result.target['text']}.")
+
+    if not result.fits:
+        st.error(f"The resume does not fit {result.target['text']}, even at the {ex.FLOOR_PT:g} pt floor. Nothing "
+                 "was cut. Go back to the suggestions above (or get new ones) and cut or merge lines; these "
+                 "sections are the longest:")
+        st.dataframe(result.longest, hide_index=True, width="stretch")
+    if result.ok:
+        st.success(f"All checks passed. File: {result.file_name}")
+        stem = result.file_name[:-4]
+        d1, d2, d3 = st.columns(3)
+        d1.download_button("Download PDF", result.pdf, file_name=result.file_name, mime="application/pdf",
+                           type="primary", key=f"max_dl_pdf_{draft_id}", on_click=_finalize, args=(ws, result))
+        d2.download_button("Download plain text", result.text, file_name=f"{stem}.txt", mime="text/plain",
+                           key=f"max_dl_txt_{draft_id}")
+        d3.download_button("Download DOCX", ex.to_docx(result.final), file_name=f"{stem}.docx",
+                           mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                           key=f"max_dl_docx_{draft_id}")
+        st.caption(f"Saved under exports/{job['id']}/. Downloading the PDF marks this job as finalized.")
+    else:
+        failed = [c["check"] for c in result.checks if not c["ok"]]
+        st.error("Download blocked: " + "; ".join(failed) + ".")
+
+    pages = _pages(result.pdf)
+    if pages:
+        st.markdown("**Preview**")
+        cols = st.columns(min(len(pages), 2))
+        for i, img in enumerate(pages):
+            cols[i % len(cols)].image(img, caption=f"Page {i + 1} of {len(pages)}", width="stretch")
+
+    st.markdown("**Job summary**")
+    st.caption("Role breakdown, requirements after your answers, the Removed list, keyword coverage, and the "
+               "interview and cover-letter sentences, on one page of text.")
+    skey = f"max_summary_{draft_id}"
+    if st.button("Prepare job summary", key=f"{skey}_btn"):
+        st.session_state[skey] = ex.save_job_summary(ws, draft_id)[0]
+    if st.session_state.get(skey):
+        st.download_button("Download job summary", st.session_state[skey], file_name="job_summary.txt",
+                           mime="text/plain", key=f"{skey}_dl")
+
+    final = ex.FinalStore(ws.db_path).get(job["id"])
+    if final:
+        st.success(f"This job was finalized on {final['finalized_at']} ({final['file_name']}).")
+        st.caption("Back up your profile with this job's answers. Your lists were not reset; only the job-specific "
+                   "inputs belong to this job.")
+        pkey = f"max_prompt_{ws.name}"
+        if st.button("Prepare prompt file backup", key=f"{pkey}_btn_{draft_id}"):
+            st.session_state[pkey] = intake.export_prompt_text(ws)
+        if st.session_state.get(pkey):
+            st.download_button("Download prompt file", st.session_state[pkey],
+                               file_name=f"resume_prompt_export_{ws.name}.txt", mime="text/plain",
+                               key=f"{pkey}_dl_{draft_id}")

@@ -118,7 +118,7 @@ STOPWORDS = {
 PHRASE_WORDS = 6
 MAX_CHARS = 200
 
-_WORD = re.compile(r"[A-Za-z][A-Za-z0-9+#./&'-]*")
+_WORD = re.compile(r"(?<![\w])[A-Za-z][A-Za-z0-9+#./&'-]*")   # "50K": the K is part of a number, not a name
 _NUM = re.compile(r"\d+(?:[.,]\d+)*%?")
 
 

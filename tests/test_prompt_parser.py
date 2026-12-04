@@ -9,7 +9,7 @@ def parsed():
 def test_sample_counts():
     assert parsed().counts() == {
         "hands_on": 9, "studied_only": 5, "will_learn": 2, "no_skills": 1,
-        "team_notes": 2, "other_answers": 2, "not_given_yet": 2, "sections": 5,
+        "team_notes": 2, "other_answers": 4, "not_given_yet": 2, "sections": 5,
     }
     assert parsed().warnings == []
 
@@ -102,3 +102,10 @@ def test_duplicate_across_lists_warns():
 
 def test_split_top_level():
     assert split_top_level("a, b (c, d), e", ",") == ["a", "b (c, d)", "e"]
+
+
+def test_persistent_inputs_become_saved_answers():
+    answers = dict(parsed().other_answers)
+    assert answers["Target length"] == "1 page"
+    assert answers["Header location"].startswith("Riverton, OR")
+    assert "Job post" not in answers                       # job-specific input, and a placeholder

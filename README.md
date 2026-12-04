@@ -5,9 +5,22 @@ A single-user Streamlit site that reviews a resume you wrote against a job post.
 - **Cassidy, career advisor.** Reads the job post, breaks down the role, matches it to your resume, finds the gaps, and asks you every question she has in one form.
 - **Max, resume editor.** Suggests line-by-line edits to *your* resume. Each suggestion names the job requirement it supports and the fact it rests on. You accept, edit or reject each one.
 
-> **Status: Stage 4.** Intake, Profile, Cassidy's analysis and "Check with me", and Max's line-by-line suggestions with the fact gate, drafts and keyword coverage all work. PDF export is not built yet.
+> **Status: Stage 5.** The full flow works, from importing your resume to downloading a checked PDF: intake, profile, Cassidy's analysis and "Check with me", Max's suggestions with the fact gate, the final PDF with its checks, and the Jobs list.
 >
 > **No API key needed:** if [Claude Code](https://claude.com/claude-code) is installed and signed in, the app uses your local `claude -p` command. Groq and Anthropic keys are optional.
+
+## From import to PDF
+
+1. **Profile tab: import your prompt file.** This loads your hands-on, studied-only, will-learn and "no" lists, other answers, notes, rules and steps. From the INPUTS block, "Target length" (or "Target resume length") and "Header location" are kept as saved answers.
+2. **Intake tab: import your resume** (PDF, DOCX or TXT) and check the extracted text and the role and project names. **Read the job post** from its URL, or paste it, and click **This is the right job**.
+3. **Cassidy tab: Run analysis.** You get the requirements, gaps, team and culture, each checked in code.
+4. **Cassidy: Prepare my questions.** Answer the one form; your answers are saved to your profile and the match is re-checked.
+5. **Max tab: Get suggestions from Max.** Accept, edit or reject each suggestion; every line passes the fact gate. Watch the working resume, the Removed list and keyword coverage update, and type any numbers Max asks for.
+6. **Max tab, Finish: Build final PDF.** The PDF is fitted to your target length and checked four ways: the fact gate on every line, the PDF text against the working resume, the page count and the fonts. The downloads appear only when every check passes: PDF, plain text, DOCX and a one-page job summary.
+7. **Download the PDF.** This finalizes the job. It updates your profile's "last updated" note, and you can download a backup of your prompt file with this job's answers.
+8. **Jobs tab:** see every job with its status, reopen it, download its final files, or delete it.
+
+An example of the result, made only from the invented sample data: [`sample/sample_resume.pdf`](sample/sample_resume.pdf).
 
 ## The fact gate (Stage 4)
 
@@ -54,7 +67,8 @@ The tool is built around one rule: **nothing goes on your resume unless you have
 | **Cassidy** | Analyses a confirmed job against the active resume and your profile (see below). Pick the job and the provider, then **Run analysis** / **Re-run analysis**. A progress message shows while the model works; claude-cli can take a minute or two. |
 | **Cassidy: Check with me** | One form with every question Cassidy has about this job (see below). Your answers are saved to your profile, the match is re-checked, and you get interview and cover-letter sentences for skills you studied or will learn. |
 | **Profile** | Import your resume prompt file (plain text), or **Export prompt file** to download your current lists in the same format as a backup. Shows everything loaded from it, grouped by list: hands-on, studied only, will learn, no, notes on past teams, other answers, not given yet, and the rules and steps the agents will follow. Importing again replaces the previous import. |
-| **Max** | Line-by-line suggestions for a job, checked by the fact gate. Accept, edit or reject each one, and watch the working resume update (see below). |
+| **Max** | Line-by-line suggestions for a job, checked by the fact gate. Accept, edit or reject each one, and watch the working resume update (see below). **Finish** builds and checks the final PDF (Stage 5). |
+| **Jobs** | Every job you have worked on: company, role, date and status (analyzed, questions answered, edits in progress, finalized). Buttons to reopen the analysis or the latest draft, download the final files, or delete the job with its drafts and files (your profile is kept). |
 
 ## Cassidy's analysis (Stage 2)
 
@@ -175,6 +189,48 @@ Code then:
 
 **Audit log.** Every suggestion, every gate result (when shown, on edit, before applying, on re-check), every decision (accept, edit, reject, undo, restore, accept all), every number you save and every draft save is logged.
 
+## Export and wrap-up (Stage 5)
+
+`src/max/export.py` builds the final PDF from a Max draft's working resume: your import plus the edits you accepted.
+
+**Layout**
+- one column, selectable text, Helvetica only (a standard PDF font, not embedded), US Letter
+- no tables, images, icons, headers, footers or text boxes
+- order: name, one contact line, summary, skills, work experience, projects, education, certifications, publications (any other section goes last, so nothing is dropped)
+- section headings and a role's first line are kept with the line after them, so they never sit alone at the bottom of a page
+
+**Header.** Your name and contact details come from the top of your resume, never from code. When PDF text extraction has glued your name to your email, they are split again. The location in the contact line is replaced by your saved **Header location**, even if the resume says something else; the Finish section shows what was replaced.
+
+**Length.** The target comes from your saved **Target length** (1-2 pages if none is saved). After building, the page count is checked. If the PDF is too long, font size and spacing shrink in small steps (11, 10.5, 10, then 9.5 pt, the floor). If it still does not fit, **nothing is cut**: the download is blocked, the longest sections are listed, and you go back to the Max suggestions to cut or merge.
+
+**Final checks.** These run in code before any download button appears, and are shown as a checklist:
+
+| Check | Passes when |
+| --- | --- |
+| Fact gate on every line | Every line of the final text passes the Stage 4 fact gate with your current profile. For example, if you moved a skill to studied only after accepting an edit, the PDF is blocked. |
+| PDF text matches the working resume | The text pulled back out of the PDF contains every line of the working resume, word for word and in order (only spacing, bullet marks and the replaced header location may differ). This also proves the text is selectable. |
+| Page count within target | Pages are at most the target. |
+| Standard fonts only | Every font is one of the 14 standard PDF fonts and none is embedded. |
+
+If any check fails, the download is blocked and the checklist says why.
+
+**Files.** The file name is `[First]_[Last]_Resume_[Company]_[Role].pdf`, with the name taken from your resume header and only letters, digits, underscores and hyphens kept. **Leave the company out of the file name** gives `[First]_[Last]_Resume.pdf`. When every check passes, the PDF, plain text and DOCX are saved under `data/exports/[job id]/`. Click **Prepare job summary** to save `job_summary.txt` there too. It is one page with:
+- the role breakdown
+- the requirements table after your answers
+- the Removed list
+- keyword coverage
+- Cassidy's interview and cover-letter sentences
+
+The Finish section also shows a page-by-page preview of the PDF.
+
+**Finalizing.** Downloading the PDF marks the job **finalized** and sets your profile's "last updated" note to the month, year, company and role, for example `12/2026, after the Northfield Parcel Co. IT Operations Analyst resume.` A **Download prompt file** button is then offered, so your backup includes this job's answers. Nothing in your lists is reset; only the job post, links and draft belong to the job.
+
+**Audit log.** Every check result, every build (with the sizes tried), every saved file, finalizing, the "last updated" change and every job deletion are logged.
+
+Profiles imported before Stage 5 kept INPUTS out of the profile. The first export reads "Target length" and "Header location" from your latest stored prompt-file copy and adds them as saved answers. It only adds them, never replaces anything, and logs it.
+
+`python scripts/make_sample_pdf.py` rebuilds [`sample/sample_resume.pdf`](sample/sample_resume.pdf) from `sample/` only, in a temporary workspace, with the same checks.
+
 ### Export prompt file
 
 **Profile → Export prompt file** writes your current lists, other answers, not-given-yet items, rules and steps in the same text format you import. Importing that file again gives the same profile.
@@ -201,13 +257,17 @@ Other answers I have already given:
 - Travel: up to 10% is fine
 - Not given yet: tickets closed per week; team size
 
+INPUTS
+Target resume length: 1-2 pages
+Header location: Springfield, OR (use this even if the resume file says something else)
+
 RULES
 1. ...
 
 STEP 1. ...
 ```
 
-`RULES` and `STEP n` blocks are stored as text for the agents to follow. See [`sample/sample_prompt.txt`](sample/sample_prompt.txt) for a full example.
+`RULES` and `STEP n` blocks are stored as text for the agents to follow. Under `INPUTS`, only "Target (resume) length" and "Header location" are kept (as other answers); job-specific inputs such as the job post and links are not. See [`sample/sample_prompt.txt`](sample/sample_prompt.txt) for a full example.
 
 ## Run it with the sample data
 
@@ -243,7 +303,7 @@ Set `LLM_PROVIDER` in `.env` to choose. Groq and Anthropic are only offered (in 
 
 ## Your data stays local
 
-Everything you upload lives under `data/` (resume versions, prompt-file copies, the SQLite database with your profile, jobs and analyses, and the audit log). `data/`, `.env`, `.venv/` and `*.db` are git-ignored, so none of it is ever committed.
+Everything you upload or export lives under `data/`: resume versions, prompt-file copies, the SQLite database (your profile, jobs, analyses, drafts), final files under `data/exports/`, and the audit log. `data/`, `.env`, `.venv/` and `*.db` are git-ignored, so none of it is ever committed.
 
 ## Layout
 
@@ -260,8 +320,12 @@ src/max/      resume_doc.py: resume split into sections, roles, projects and lin
               gate.py: the fact gate
               suggest.py: Max's prompt, JSON schema, target resolution and ordering
               drafts.py: drafts, decisions, working resume, removed list, numbers, keyword coverage
-src/app/      Streamlit app (main.py; the Max tab is max_view.py)
-sample/       invented sample resume, prompt file and job post
+              export.py: final PDF, length control, final checks, file names, DOCX/TXT, job summary,
+              finalizing
+src/common/   job_overview.py: the Jobs list (status) and deleting a job
+src/app/      Streamlit app (main.py; the Max tab and its Finish section are in max_view.py)
+scripts/      make_sample_pdf.py: rebuilds sample/sample_resume.pdf from sample/ only
+sample/       invented sample resume, prompt file, job post and the PDF made from them
 tests/        pytest suite (uses sample/ only, never data/)
 ```
 
@@ -294,3 +358,18 @@ Stage 4 tests (`tests/test_max.py`, mocked model, sample data only) cover:
 - keyword coverage only counts terms the gate allows
 - every suggestion, gate result and decision is audited
 - the Max tab renders and its buttons go through the gate
+
+Stage 5 tests (`tests/test_export.py`, sample data only) cover:
+- the PDF has selectable text, only standard non-embedded fonts, US Letter pages and no images
+- the text extracted from the PDF matches the working resume line for line, in order
+- the section order, and the saved header location replacing the resume's
+- a resume that is too long is reported with its longest sections and blocked, never silently cut
+- the file name is sanitized, the name comes from the resume header, and the company can be left out
+- a failed fact gate blocks the download, saves no files and cannot be finalized
+- finalizing updates the "last updated" note and leaves every list unchanged
+- the job summary has every part
+- deleting a job removes its drafts and files but not your profile
+- target length and header location are read from INPUTS, including the one-time backfill
+- wrapped bullet and skills lines from PDF text are joined
+- the committed sample PDF passes all four checks against the sample data
+- the Finish section shows the checklist and the downloads

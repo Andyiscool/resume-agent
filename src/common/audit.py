@@ -33,6 +33,13 @@ MAX_GATE = "max_gate"                    # every fact-gate result (shown, edited
 MAX_DECISION = "max_decision"            # accept / edit / reject / restore / undo / accept all
 MAX_DRAFT_SAVED = "max_draft_saved"
 MAX_FIGURE_SAVED = "max_figure_saved"    # a number typed for "Numbers Max would like"
+EXPORT_CHECK = "export_check"            # each final check before download
+EXPORT_BUILT = "export_built"            # one PDF build: pages, font size, target, ok
+EXPORT_FILE = "export_file"              # a final file written under exports/<job id>/
+JOB_FINALIZED = "job_finalized"
+JOB_DELETED = "job_deleted"
+PROFILE_META = "profile_meta_updated"    # e.g. the "last updated" note
+INPUTS_BACKFILLED = "inputs_backfilled"  # target length / header location read from the stored prompt copy
 
 
 class AuditLog:

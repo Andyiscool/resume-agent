@@ -8,7 +8,9 @@ RULES
 4. Keep each bullet to one or two lines and start it with a past-tense verb.
 
 INPUTS
+Job post: [paste the job post]
 Target length: 1 page
+Header location: Riverton, OR (use this even if the resume file says something else)
 
 Notes on my past teams and workplaces:
 - Brightwater Logistics: support team of 6, on-site; tickets came from warehouse staff.

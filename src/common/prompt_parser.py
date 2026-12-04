@@ -22,6 +22,9 @@ Hands-on lines:
 - ``Label: A, B`` (no parentheses before the colon) -> skills A and B with
   where/what not given yet.
 
+Under ``INPUTS``, only "Target (resume) length:" and "Header location:" are
+kept, as other answers; the job-specific inputs (post, links, resume) are not.
+
 Text blocks under an all-caps ``RULES`` heading, every ``STEP n`` heading and
 ``OUTPUT`` are kept verbatim so the agents can follow them in later stages.
 """
@@ -41,6 +44,8 @@ LIST_HEADERS: list[tuple[str, re.Pattern]] = [
 TEXT_BLOCK = re.compile(r"^(RULES|OUTPUT|STEP\s+\d+\b.*)$")
 OTHER_BLOCK = re.compile(r"^INPUTS$")
 LAST_UPDATED = re.compile(r"last updated\s*:\s*(.+)$", re.I)
+# INPUTS lines that are not job-specific: kept as saved answers (the job post, links and resume are per job).
+PERSISTENT_INPUT = re.compile(r"^(target (?:resume )?length|header location)\s*:\s*(.+)$", re.I)
 BULLET = re.compile(r"^[-*•]\s+")
 NEW_SKILL_SEGMENT = re.compile(r"^[^():;]+\([^()]+\)\s*(:.*)?$")
 MAX_SKILL_NAME_WORDS = 6
@@ -210,6 +215,8 @@ def parse_prompt(text: str) -> ParsedPrompt:
     text_block: str | None = None  # name of the RULES/STEP/OUTPUT block being collected
     block_lines: dict[str, list[str]] = {}
     hands_on_lines: list[str] = []
+    in_inputs = False
+    inputs: list[tuple[str, str]] = []
 
     for raw in text.split("\n"):
         line = raw.rstrip()
@@ -217,12 +224,14 @@ def parse_prompt(text: str) -> ParsedPrompt:
 
         if TEXT_BLOCK.match(s):
             current_list = None
+            in_inputs = False
             text_block = s
             block_lines[s] = []
             continue
         if OTHER_BLOCK.match(s):
             current_list = None
             text_block = None
+            in_inputs = True
             continue
         if text_block is not None:
             block_lines[text_block].append(line)
@@ -250,7 +259,13 @@ def parse_prompt(text: str) -> ParsedPrompt:
         m = LAST_UPDATED.search(s)
         if m:
             result.last_updated = m.group(1).strip()
+        m = PERSISTENT_INPUT.match(s) if in_inputs else None
+        if m and not re.fullmatch(r"\[.*\]", m.group(2).strip()):   # "[URL]" is an unfilled placeholder
+            inputs.append((m.group(1).strip(), m.group(2).strip()))
 
+    # Target length and header location from INPUTS become saved answers, unless already answered.
+    known = {t.lower() for t, _ in result.other_answers}
+    result.other_answers += [(t, a) for t, a in inputs if t.lower() not in known]
     result.hands_on = _parse_hands_on_lines(hands_on_lines)
     result.sections = {name: "\n".join(body).strip("\n") for name, body in block_lines.items()}
     _check(result)

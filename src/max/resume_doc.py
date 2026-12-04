@@ -157,14 +157,22 @@ def _split_items(body: str) -> tuple[list[str], str]:
     return [p.strip() for p in parts if p.strip()], sep
 
 
-def _continues(prev_text: str, line: str) -> bool:
-    """Is ``line`` the wrapped rest of the bullet above?"""
+def _continues(prev_text: str, line: str, role_names: list[str] = ()) -> bool:
+    """Is ``line`` the wrapped rest of the bullet above?
+
+    With the stored role and project names (Intake tab), a short line after an
+    unfinished bullet only starts a new role or project when it names one of them,
+    so "...optimized for WAVE" + "HPC" stays one bullet."""
     if rr.DATE_RANGE.search(line):
         return False
-    if line[0].islower() or line[0] in ",;)&":
+    if line[0].islower() or line[0].isdigit() or line[0] in ",;)&":
         return True
     prev = prev_text.rstrip()
-    return bool(rr._CONNECTORS.search(prev)) or prev.endswith((",", "-", "/", "&", "("))
+    if bool(rr._CONNECTORS.search(prev)) or prev.endswith((",", "-", "/", "&", "(")):
+        return True
+    names = [n.lower() for n in role_names if n]
+    return bool(names) and not prev.endswith((".", "!", "?", ";", ":")) and len(line.split()) <= 6 \
+        and not any(n in line.lower() for n in names)
 
 
 class ResumeDoc:
@@ -346,6 +354,16 @@ def parse(text: str, role_names: list[str] = ()) -> ResumeDoc:
             else:
                 para = add("summary", raw, text=s, prefix=raw[: len(raw) - len(raw.lstrip())])
         elif section == "skills":
+            prev = doc.nodes[-1] if doc.nodes else None
+            if not m and prev is not None and prev.kind == "skills" and prev.label \
+                    and not re.match(r"^[^:,;|]{1,40}:\s*\S", s):
+                # A wrapped skills line ("...testing" + "automation, release management").
+                prev.raw.append(raw)
+                prev.text += " " + s
+                body = _BULLET_PREFIX.sub("", prev.text)
+                body = body[len(prev.label.strip()):].strip() if body.startswith(prev.label.strip()) else body
+                prev.items, _ = _split_items(body)
+                continue
             prefix = m.group(1) if m else raw[: len(raw) - len(raw.lstrip())]
             body = raw[len(prefix):]
             label = ""
@@ -360,7 +378,7 @@ def parse(text: str, role_names: list[str] = ()) -> ResumeDoc:
                     cur, cur_bullets = new_entry(), 0
                 last_bullet = add("bullet", raw, text=raw[m.end():].strip(), entry=cur.id, prefix=m.group(1))
                 cur_bullets += 1
-            elif last_bullet is not None and _continues(last_bullet.text, s):
+            elif last_bullet is not None and _continues(last_bullet.text, s, role_names):
                 last_bullet.raw.append(raw)
                 last_bullet.text += " " + s
             else:
