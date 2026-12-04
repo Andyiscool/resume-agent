@@ -101,6 +101,8 @@ cp .env.example .env        # optional: only needed for Groq/Anthropic keys or t
 streamlit run src/app/main.py
 ```
 
+The site opens at **http://localhost:8502** (set in `.streamlit/config.toml`; it listens on this machine only). If something else already holds that port, Streamlit stops with an error instead of hiding behind it; change `port` in that file.
+
 For Cassidy's analysis with no API key, install [Claude Code](https://claude.com/claude-code) and run `claude` once in a terminal to sign in. The app then calls `claude -p` for you.
 
 Open the site and click **Load sample data** in the sidebar. It loads an invented person's resume, prompt file and a job post at an invented company (`sample/`) into a separate *Sample data* workspace, so it never mixes with your own data. Then open the **Cassidy** tab and click **Run analysis**. Switch back to *My data* in the sidebar to work on your own resume.

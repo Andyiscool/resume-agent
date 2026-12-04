@@ -22,6 +22,7 @@ JOB_SAVED = "job_saved"
 JOB_CONFIRMED = "job_confirmed"
 ANALYSIS_CHECK = "analysis_check"
 ANALYSIS_SAVED = "analysis_saved"
+ANALYSIS_ERROR = "analysis_error"
 
 
 class AuditLog:

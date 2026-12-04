@@ -1,0 +1,9 @@
+# Serve only on this machine, always on 8502 (8501 is used by another local app). If another app already holds
+# 127.0.0.1:8502, Streamlit refuses to start instead of being hidden behind it.
+[server]
+address = "127.0.0.1"
+port = 8502
+headless = true
+
+[browser]
+gatherUsageStats = false

@@ -133,6 +133,21 @@ def confirm_job(ws: Workspace, job_id: int, *, title: str, company: str, locatio
 
 def run_analysis(ws: Workspace, job_id: int, *, provider: str | None = None) -> dict:
     """Run Cassidy's analysis on a confirmed job and the active resume; save it."""
+    from src.cassidy.analyze import AnalysisError
+
+    try:
+        return _run_analysis(ws, job_id, provider=provider)
+    except Exception as exc:
+        # Model-call failures are already logged by llm.complete; this also
+        # records failures that happen before any model call.
+        AuditLog(ws.audit_path).log(audit.ANALYSIS_ERROR, job_id=job_id, provider=provider,
+                                    error=f"{type(exc).__name__}: {exc}"[:500])
+        if not isinstance(exc, (AnalysisError, ValueError, RuntimeError)):
+            raise AnalysisError(f"Unexpected error: {type(exc).__name__}: {exc}") from exc
+        raise
+
+
+def _run_analysis(ws: Workspace, job_id: int, *, provider: str | None = None) -> dict:
     from src.cassidy.analyze import AnalysisError, analyze
 
     store = jobs.JobStore(ws.db_path)

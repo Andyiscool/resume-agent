@@ -257,6 +257,8 @@ def test_analysis_needs_confirmed_job_and_rules(monkeypatch):
     read = intake.read_job(ws, pasted=sample_job_text())
     with pytest.raises(az.AnalysisError, match="Confirm"):
         intake.run_analysis(ws, read.job["id"])
+    last = AuditLog(ws.audit_path).read()[-1]
+    assert last["kind"] == "analysis_error" and "Confirm" in last["error"]
     with pytest.raises(az.AnalysisError, match="RULES"):
         az.analyze({"text": "x"}, "resume", ProfileStore(ws.db_path), audit=AuditLog(ws.audit_path))
 
