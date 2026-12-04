@@ -28,6 +28,11 @@ ANSWERS_SUBMITTED = "answers_submitted"
 EXPORT_PROMPT = "export_prompt"
 ROLES_FOUND = "resume_roles_found"
 ROLES_EDITED = "resume_roles_edited"
+MAX_SUGGESTION = "max_suggestion"        # one per suggestion Max proposes
+MAX_GATE = "max_gate"                    # every fact-gate result (shown, edited, before applying)
+MAX_DECISION = "max_decision"            # accept / edit / reject / restore / undo / accept all
+MAX_DRAFT_SAVED = "max_draft_saved"
+MAX_FIGURE_SAVED = "max_figure_saved"    # a number typed for "Numbers Max would like"
 
 
 class AuditLog:

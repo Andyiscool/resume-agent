@@ -486,7 +486,7 @@ def rating_changes(before: dict, after: dict) -> dict:
 
 # ------------------------------------------------------------------ model calls
 def ask_json(system: str, user: str, validate_fn, *, audit: AuditLog, provider: str | None,
-             purpose: str, log: dict) -> tuple[dict, llm.LLMResult, int]:
+             purpose: str, log: dict, agent: str = AGENT) -> tuple[dict, llm.LLMResult, int]:
     """Ask for JSON, validate it, retry once with the errors, else raise AnalysisError."""
     errors: list[str] = []
     reply = None
@@ -495,7 +495,7 @@ def ask_json(system: str, user: str, validate_fn, *, audit: AuditLog, provider: 
             f"{user}\n\nYour previous reply was not valid. Problems:\n- " + "\n- ".join(errors)
             + "\nReply again with one JSON object only, matching the schema exactly."
         )
-        reply = llm.complete(system, prompt, agent=AGENT, provider=provider, audit=audit,
+        reply = llm.complete(system, prompt, agent=agent, provider=provider, audit=audit,
                              purpose=f"{purpose} attempt {attempt}")
         try:
             obj = extract_json(reply.text)

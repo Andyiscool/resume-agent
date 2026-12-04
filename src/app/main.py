@@ -1,5 +1,7 @@
 """Streamlit shell: Intake, Cassidy, Max, Profile.
 
+The Max tab lives in src/app/max_view.py.
+
 Run with:  streamlit run src/app/main.py
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ from src.common.paths import Workspace, my_workspace, sample_workspace  # noqa: 
 from src.common.profile import ProfileStore  # noqa: E402
 from src.common.resume_text import SUPPORTED_EXTENSIONS, ExtractionError  # noqa: E402
 from src.common.resumes import ResumeStore  # noqa: E402
+from src.app.max_view import max_tab  # noqa: E402
 
 WORKSPACES = {"My data": my_workspace, "Sample data": sample_workspace}
 
@@ -645,8 +648,7 @@ def main() -> None:
     with cassidy_t:
         cassidy_tab(ws)
     with max_t:
-        st.subheader("Max, resume editor")
-        st.info("Coming in a later stage.")
+        max_tab(ws)
     with profile_t:
         profile_tab(ws)
 

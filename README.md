@@ -5,19 +5,45 @@ A single-user Streamlit site that reviews a resume you wrote against a job post.
 - **Cassidy, career advisor.** Reads the job post, breaks down the role, matches it to your resume, finds the gaps, and asks you every question she has in one form.
 - **Max, resume editor.** Suggests line-by-line edits to *your* resume. Each suggestion names the job requirement it supports and the fact it rests on. You accept, edit or reject each one.
 
-> **Status: Stage 3.** Intake (resume and job post), Profile, Cassidy's job analysis and her "Check with me" question form work. Max (resume edits) arrives in a later stage.
+> **Status: Stage 4.** Intake, Profile, Cassidy's analysis and "Check with me", and Max's line-by-line suggestions with the fact gate, drafts and keyword coverage all work. PDF export is not built yet.
 >
 > **No API key needed:** if [Claude Code](https://claude.com/claude-code) is installed and signed in, the app uses your local `claude -p` command. Groq and Anthropic keys are optional.
+
+## The fact gate (Stage 4)
+
+Every line Max proposes passes through a deterministic fact gate written in code (`src/max/gate.py`). The model never decides what is true. The gate runs three times:
+
+1. **Before a suggestion is shown.** A suggestion that fails never gets an Accept button. It goes to the **Blocked** list with the reasons.
+2. **On your own text when you click Edit.** Your version is checked the same way and used only if it passes.
+3. **Just before an edit is applied**, against the working resume as it stands then (other accepted edits included).
+
+What it blocks:
+
+| Check | Rule |
+| --- | --- |
+| Skills, tools, frameworks | Every one named must be in the active resume or your hands-on list. In a bullet, a hands-on skill may only go under a role or project listed in its **Where**, or one whose resume lines already name it. A known tool that is in your resume but not under that role is blocked too. |
+| Never-on-resume lists | Anything on your studied-only, will-learn or "no" list is blocked, including aliases such as "Wireshark" for "Network packet analysis (such as Wireshark or tcpdump)". |
+| Skills list only | A hands-on entry saved without a Where or a What may appear in the skills section, never in a bullet or the summary. |
+| Numbers, dates, names, titles | Every number, percentage, number word ("three", "dozens"), capitalised name (employer, product, place, month) and job-title word must appear in the active resume or your saved answers. |
+| Outcomes | Result words ("improved", "reduced", "saved", "faster"...) must be backed by your resume or answers. |
+| Copying | No run of six or more words copied from the job post, unless your resume already says it. |
+| New bullets | A bullet built from a hands-on answer may only use what you picked under **What** (plus common verbs and small words). |
+| Evidence | A quoted resume line must be in the resume word for word. A saved answer must exist with the Where and What it cites. |
+| Structure | Target lines must be quoted exactly and still be in the working resume. Employer, title, date and project-name lines, education, certifications, publications and your contact lines can never be changed or removed. A role keeps at least one bullet, and at least one bullet with a result if it had one. A skills item that a bullet mentions is never dropped. |
+
+Style rules are shown as warnings, not blocks: past tense (present for a current role), about two lines at most, and no filler adjectives.
+
+Protected lines are also refused one level down: the resume structure (`src/max/resume_doc.py`) raises an error on any edit to them, and the draft check fails if a protected line ever changes.
 
 ## The rule: no unconfirmed claim reaches the resume
 
 The tool is built around one rule: **nothing goes on your resume unless you have confirmed it.**
 
-- Max never changes the resume without your approval, edit by edit.
-- Max never adds a skill, employer, date, tool or number you have not confirmed.
+- Max never changes the resume without your approval, edit by edit, and your imported resume is never modified.
+- Max never adds a skill, employer, date, tool or number you have not confirmed: the fact gate above checks every line in code.
 - Your profile sorts every skill into **hands-on** (where you used it and what you did), **studied only**, **will learn** or **no**. Only hands-on skills can reach a resume. Studied-only, will-learn and "no" skills never do.
 - Anything you have not answered yet is tracked as **not given yet** rather than guessed.
-- Every import, every agent call and every answer you save is written to an append-only audit log.
+- Every import, every agent call, every answer you save, every suggestion, every gate result and every decision is written to an append-only audit log.
 
 ## What works so far
 
@@ -28,7 +54,7 @@ The tool is built around one rule: **nothing goes on your resume unless you have
 | **Cassidy** | Analyses a confirmed job against the active resume and your profile (see below). Pick the job and the provider, then **Run analysis** / **Re-run analysis**. A progress message shows while the model works; claude-cli can take a minute or two. |
 | **Cassidy: Check with me** | One form with every question Cassidy has about this job (see below). Your answers are saved to your profile, the match is re-checked, and you get interview and cover-letter sentences for skills you studied or will learn. |
 | **Profile** | Import your resume prompt file (plain text), or **Export prompt file** to download your current lists in the same format as a backup. Shows everything loaded from it, grouped by list: hands-on, studied only, will learn, no, notes on past teams, other answers, not given yet, and the rules and steps the agents will follow. Importing again replaces the previous import. |
-| Max | "Coming in a later stage." |
+| **Max** | Line-by-line suggestions for a job, checked by the fact gate. Accept, edit or reject each one, and watch the working resume update (see below). |
 
 ## Cassidy's analysis (Stage 2)
 
@@ -95,6 +121,60 @@ Any sentence that fails is dropped and shown separately with the reason.
 
 Questions asked, answers saved, the re-check and every sentence check are written to the audit log.
 
+## Max, the resume editor (Stage 4)
+
+Open the **Max** tab, pick a job that has Cassidy's analysis, and click **Get suggestions from Max**.
+
+**How suggestions are made** (`src/max/suggest.py`). One model call gets the job post, Cassidy's checked analysis, your active resume and your profile. The resume is split into summary, skills, each role and each project with its bullets, education, certifications and publications. The profile gives hands-on skills with Where and What, plus the lists that never go on the resume. Your stored **RULES** come first in the system prompt, followed by Max's writing rules:
+- only facts from your resume or saved answers
+- a strong past-tense verb to start each bullet (present tense for a current role)
+- one or two lines per bullet
+- no filler adjectives
+- the job's wording only where it is true, never copying whole phrases
+- no guessed numbers
+
+The reply must match a JSON schema (one retry on invalid output). Each suggestion has:
+
+| Field | |
+| --- | --- |
+| type | rewrite, add, merge, cut or reorder |
+| target | the section and the exact original line(s), or the role or project a new bullet goes under |
+| proposed text | the new line |
+| requirement | the job requirement it supports |
+| evidence | the resume line, or the saved answer (skill, where, what), it rests on |
+| reason | one line |
+| flags | where your description is weaker than the job's keyword, and any number that would make the bullet stronger |
+
+Code then:
+- resolves each target to the exact line in your resume
+- puts suggestions for the five strongest overlaps first
+- keeps only key terms that appear in the job post
+- runs the fact gate
+
+**What Max suggests:**
+- edits and reorders that bring the five strongest overlaps forward
+- new bullets for hands-on answers, only under the role or project you picked under Where and only from what you picked under What
+- cuts and merges of redundant bullets
+- shortening unrelated roles to one or two bullets
+- dropping skills-list items the job does not use and no bullet mentions
+
+**The Max tab**
+
+| Part | What it does |
+| --- | --- |
+| Suggestion cards | Original and proposed line side by side, with removed words struck through and added words highlighted. Each card also shows the requirement, the evidence, the reason, any flags and any style warnings. Buttons: **Accept**, **Edit** (your text is re-checked by the gate), **Reject**, and **Undo** to take a decision back. |
+| Accept all that passed | Accepts every waiting suggestion that passes the gate on the current draft, in order. One that conflicts with an earlier edit (for example a merge after its lines were rewritten) is refused and moves to Blocked. |
+| Show sections | Filter cards by summary, skills, experience and projects. |
+| Working resume | A live preview: your original plus the edits you accepted, with changed and new lines highlighted. Nothing changes until you accept. |
+| Blocked | Every suggestion that failed the gate, with the reasons. You can edit one and the gate checks your version. |
+| Removed | Everything cut or merged away, each with its reason and a **Restore** button. Restoring a merge brings back all of its lines. |
+| Numbers Max would like | Bullets that would be stronger with a figure you have not given, each with a text box. A number you save goes to your profile (other answers), so the gate then allows it; edit the suggestion to use it. **Re-check with my profile** runs the gate again on waiting and blocked suggestions. |
+| Keyword coverage | The job post's key terms, each marked **on the resume**, **available from saved answers, not yet used**, **studied only** or **gap**. A term is only marked on the resume when the gate allows it there. Will-learn and "no" terms count as gaps. |
+
+**Drafts** (`src/max/drafts.py`). Each set of suggestions is saved as a draft tied to the job and the resume version. The draft stores every suggestion with its status (waiting, accepted, edited, rejected, restored, blocked), your text and your numbers, so you can come back to it. You can keep several drafts per job. The working resume is always rebuilt from the imported text plus your accepted edits in the order you accepted them. A draft where you rejected everything gives back the imported resume exactly. The imported file and its stored text are never written to.
+
+**Audit log.** Every suggestion, every gate result (when shown, on edit, before applying, on re-check), every decision (accept, edit, reject, undo, restore, accept all), every number you save and every draft save is logged.
+
 ### Export prompt file
 
 **Profile → Export prompt file** writes your current lists, other answers, not-given-yet items, rules and steps in the same text format you import. Importing that file again gives the same profile.
@@ -147,7 +227,7 @@ The site opens at **http://localhost:8502** (set in `.streamlit/config.toml`; it
 
 For Cassidy's analysis with no API key, install [Claude Code](https://claude.com/claude-code) and run `claude` once in a terminal to sign in. The app then calls `claude -p` for you.
 
-Open the site and click **Load sample data** in the sidebar. It loads an invented person's resume, prompt file and a job post at an invented company (`sample/`) into a separate *Sample data* workspace, so it never mixes with your own data. Then open the **Cassidy** tab and click **Run analysis**. Switch back to *My data* in the sidebar to work on your own resume.
+Open the site and click **Load sample data** in the sidebar. It loads an invented person's resume, prompt file and a job post at an invented company (`sample/`) into a separate *Sample data* workspace, so it never mixes with your own data. Then open the **Cassidy** tab and click **Run analysis**, and after that the **Max** tab and **Get suggestions from Max**. Switch back to *My data* in the sidebar to work on your own resume.
 
 ## LLM providers
 
@@ -176,8 +256,11 @@ src/common/   llm.py (provider switch), profile.py (SQLite store), prompt_parser
               audit.py (append-only log), paths.py
 src/cassidy/  analyze.py: job analysis, JSON schema, retry and code checks
               questions.py: Check with me questions, saving answers, sentences
-src/max/      resume editor (later stage)
-src/app/      Streamlit app (main.py)
+src/max/      resume_doc.py: resume split into sections, roles, projects and lines; protected lines
+              gate.py: the fact gate
+              suggest.py: Max's prompt, JSON schema, target resolution and ordering
+              drafts.py: drafts, decisions, working resume, removed list, numbers, keyword coverage
+src/app/      Streamlit app (main.py; the Max tab is max_view.py)
 sample/       invented sample resume, prompt file and job post
 tests/        pytest suite (uses sample/ only, never data/)
 ```
@@ -195,3 +278,19 @@ The suite runs offline: every LLM provider (including `claude -p`) and every HTT
 - skipped questions not being saved as No
 - an upgraded answer leaving the skill in exactly one list
 - export followed by import giving the same profile
+
+Stage 4 tests (`tests/test_max.py`, mocked model, sample data only) cover:
+- a studied-only skill in a proposed line is blocked
+- an invented number is blocked
+- a hands-on skill placed under the wrong role is blocked
+- an edited suggestion is re-checked, and is used only if it passes
+- rejecting everything leaves the working resume identical to the import, and the imported file and text are untouched
+- an employer, title or date line can never be removed: not by a suggestion, by Accept all, or by a hand-made edit
+- Restore brings a cut line back, and restoring a merge brings back both lines
+- a skills-list-only entry is allowed in the skills section and blocked in a bullet
+- the last bullet, or the last bullet with a result, is never cut
+- names, job titles, outcomes and copied job-post phrases are blocked
+- a saved number becomes usable
+- keyword coverage only counts terms the gate allows
+- every suggestion, gate result and decision is audited
+- the Max tab renders and its buttons go through the gate
